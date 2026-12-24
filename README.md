@@ -1,9 +1,12 @@
 # Frisbeegolfkilpailut kartalla
 
+[English](README_EN.md) | Suomi
+
 **Sivu: [frisbeegolfkisat.fi](https://frisbeegolfkisat.fi/)**
 
-Näyttää Suomen tulevat frisbeegolfkilpailut [Disc Golf Metrixistä](https://discgolfmetrix.com) kartalla ja
-listana. Kilpailuja voi suodattaa ajankohdan, etäisyyden, ilmoittautumisen tilan ja keston mukaan, ja sarjat
+Näyttää [Disc Golf Metrixin](https://discgolfmetrix.com) tulevat frisbeegolfkilpailut kartalla ja
+listana. Paikallinen versio tukee maita FI, EE, LV, LT ja FR; julkinen vienti käyttää vielä vanhaa yhden maan muotoa.
+Kilpailuja voi suodattaa ajankohdan, etäisyyden, ilmoittautumisen tilan ja keston mukaan, ja sarjat
 ja viikkokisat näkee omilla välilehdillään. Ilmoittautuminen tehdään aina Metrixissä: jokaisessa kilpailussa on
 linkki "Avaa Metrixissä".
 
@@ -29,20 +32,27 @@ maakohtaista hakua ei ole onnistunut, vanha aineisto avautuu aluksi automaattise
 näyttää aina vain kyseisen maan uudet tiedot. API:n `competitions`, `status`, `route` ja `geocode`
 hyväksyvät `country_code`-parametrin; ilman sitä vanhat API-lukijat käyttävät edelleen vanhaa aineistoa.
 
-GitHub Pages -vientikomento käyttää yhä vanhaa yhden maan hakua ja version 3 muotoa; maavalinta ei
+Käyttöliittymän kielet ovat suomi, englanti, ranska, viro, latvia ja liettua. Kielivalinta muistetaan
+selaimessa; ensikäynnistyksellä kieli tunnistetaan selaimen asetuksista, tarvittaessa käytetään suomea.
+
+GitHub Pages -julkaisutyönkulku käyttää yhä vanhaa yhden maan hakua ja version 3 muotoa; maavalinta ei
 ole siinä vielä käytössä. Version 4 maakohtaisen viennin muodostus ja selaimen lukija ovat valmiina,
-mutta julkaisutyönkulkua ei ole vielä liitetty niihin.
+mutta julkaisutyönkulkua ei ole vielä liitetty niihin. GitHubin ja paikallisen sovelluksen hakuhistoriat
+eivät ole yhteisiä: älä käytä molempia yhtä aikaa saman Integration coden kanssa.
 
 ## Rakenne
 
 | Polku | Rooli |
 |---|---|
 | `app/metrix/api.py` | Ainoa kohta, joka tuntee Metrixin rajapinnan: kutsu, vastauksen jäsennys, ei-julkisten pudotus |
-| `app/metrix/sync.py` | Haku kantaan: tallennus, päättyneiden poisto, sarjojen ja kierrosten piilotus |
+| `app/metrix/sync.py` | Vanha yhden maan haku ja yhteisiä käsittelytoimintoja |
+| `app/metrix/country_sync.py` | Kilpailujen erillinen tallennus maittain |
+| `app/metrix/batch.py`, `batch_runner.py` | Pysyvä eräaikataulu ja vuorossa olevan maan haku |
 | `app/metrix/locate.py` | Kilpailupaikan sijainti ratarekisteristä tai Nominatimista |
 | `app/export.py` | Kokoaa julkisen sivun kansioon `site/` |
 | `app/main.py`, `app/api/` | Paikallisen version palvelin (FastAPI) |
 | `static/` | Käyttöliittymä: yksi HTML-sivu, vanilla JS, ei build-vaihetta |
+| `static/i18n/`, `static/i18n.js` | Käännökset ja kielivalinta |
 | `static/core.js` | Suodatus, sarjat ja linnuntie selaimessa (portti Python-koodista) |
 | `static/venues.js` | Kartan merkit: alle 100 metrin päässä toisistaan olevien ratojen kilpailut samaan merkkiin |
 | `static/date-presets.js` | Aikaväli-valikon valmiit aikavälit, niiden nimet ja valikossa näkyvä valinta |
@@ -87,11 +97,18 @@ python -m http.server -d site --bind 127.0.0.1 8080   # kokeilu: http://localhos
 - `site/` on `.gitignore`ssa, ja sen saa poistaa milloin tahansa.
 - `static/config.js` valitsee palvelinversion; koonti kirjoittaa `site/config.js`-tiedostoon staattisen tilan.
 
+Maakohtaisen version 4 tilannekuvan voi kokeilla komennolla
+`uv run python -m app.export --country-snapshot --no-sync`. Se ei hae Metrixistä ja edellyttää vähintään
+yhtä onnistunutta maakohtaista hakua paikallisessa kannassa. GitHubin työnkulku ei vielä käytä sitä.
+Älä suorita yllä olevaa vanhaa hakukomentoa samaan aikaan paikallisen palvelimen kanssa: niiden aikataulut
+eivät koordinoi kaikkia pyyntöjä.
+
 ### Julkaisu GitHub Pagesiin
 
-Työnkulku `.github/workflows/publish.yml` käynnistyy kerran tunnissa: se ajaa testit, hakee datan ja julkaisee
-sivun. Metrixiin lähtee pyyntö vain, jos edellisestä on kulunut vähintään kolme tuntia; muuten sivu kootaan
-tallennetusta datasta. Näin data päivittyy 3–4 tunnin välein, vaikka GitHub viivästää ajastettuja ajoja.
+Jos työnkulku on GitHubissa käytössä ja aikataulu aktiivinen, `.github/workflows/publish.yml` ajoitetaan
+kerran tunnissa: se ajaa testit, hakee datan ja julkaisee sivun. Pyyntö lähtee vain, jos työnkulun
+edellisestä tallennetusta pyynnöstä on kulunut vähintään kolme tuntia; muuten sivu kootaan tallennetusta
+datasta. GitHub voi viivästää ajastettuja ajoja, eikä väliä muiden palvelujen pyyntöihin voida taata.
 Jos haku, testi tai tarkistus epäonnistuu, mitään ei julkaista ja aiempi sivu jää näkyviin.
 
 Repon asetukset ennen ensimmäistä ajoa:
@@ -107,6 +124,10 @@ Repon asetukset ennen ensimmäistä ajoa:
 4. Aja työnkulku ensimmäisen kerran käsin: Actions → Publish site → Run workflow, haaraksi `main` ja
    valinta **first_run** päälle. Ilman tallennettua hakutilaa työnkulku ei muuten hae Metrixistä, koska se
    ei tiedä, milloin edellinen pyyntö lähti. Ajastetut ajot jatkavat siitä.
+
+**Ennen aktivointia:** varmista, ettei paikallinen sovellus tai muu palvelu käytä samaa Integration codea
+samanaikaisesti, ja selvitä viimeisimmän pyynnön ajankohta. `AUTO_SYNC=false` pysäyttää vain paikallisen
+automaattiajon: paikallinen Päivitä-painike ja vanha vientikomento voivat silti tehdä pyyntöjä.
 
 Huomioita:
 
@@ -124,9 +145,9 @@ Huomioita:
   ei näkyisi `main`-haaran ajoille, ja Metrixiin voisi lähteä pyyntöjä alle 3 tunnin välein.
 - Jäljelle jäävä aukko: jos haku onnistuu mutta välimuistin tallennus epäonnistuu (tai koodin
   vuototarkistus estää sen), seuraava ajo ei tiedä tästä pyynnöstä ja voi hakea jo tunnin päästä.
-- Kun kannan rakenne muuttuu (`SCHEMA_VERSION` kohdassa `app/db.py`), kilpailudata haetaan uudelleen,
-  mutta edellisen pyynnön aika säilyy. Siihen asti, kun uusi haku on sallittu (enintään 3 tuntia), ajot
-  päättyvät virheeseen, koska julkaistavaa dataa ei ole, ja aiempi sivu jää näkyviin.
+- Kun kannan rakenneversio muuttuu (`SCHEMA_VERSION` kohdassa `app/db.py`), vanhat kilpailu- ja hakutaulut
+  voidaan poistaa. Viimeisen pyynnön aika pyritään säilyttämään; varmuuskopioi kanta ennen päivitystä.
+  Jos julkaistavaa dataa ei ole, vienti epäonnistuu ja aiempi sivu jää näkyviin.
 - GitHub poistaa ajastetut ajot käytöstä julkisessa repossa, jos repossa ei ole 60 päivään toimintaa.
   Ne saa takaisin päälle Actions-välilehdeltä.
 - Työnkulku asentaa vain haun tarvitsemat paketit (`uv sync --no-group server`), ei FastAPIa eikä uvicornia.
@@ -167,19 +188,26 @@ cp .env.example .env   # lisää Integration code, ks. alla
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8765
 ```
 
-Avaa <http://127.0.0.1:8765>. Ensimmäisellä käynnistyksellä data haetaan taustalla: yksi pyyntö Metrixin
-rajapintaan ja ratarekisteriin, minkä jälkeen uusien kilpailupaikkojen sijainnit haetaan Nominatimista (yksi
-haku sekunnissa; tyhjällä välimuistilla muutama minuutti, sen jälkeen sekunteja). Sen jälkeen data päivittyy `SYNC_INTERVAL_HOURS` välein,
-kun sovellus on käynnissä. "Päivitä"-painike hakee uudelleen aikaisintaan tunnin kuluttua edellisestä hausta.
-Myös epäonnistunut haku lasketaan: virheen jälkeen uutta pyyntöä ei lähetetä ennen kuin väli on kulunut.
+Avaa <http://127.0.0.1:8765>. Kun `AUTO_SYNC=true` ja Integration code on asetettu, tausta-ajastin
+käsittelee maat järjestyksessä FI, EE, LV, LT ja FR. Se tarkistaa tilanteen viiden minuutin välein ja
+hakee enintään yhden vuorossa olevan maan kerrallaan. Ajoitusta rajoittavat erän aloitusten ja peräkkäisten
+maahakujen aloitusten vähimmäisvälit; myös epäonnistuneet yritykset lasketaan. Aiempi yhden maan haku voi
+viivästyttää ensimmäistä erää. Sovelluksen on oltava käynnissä, jotta automaattiset haut etenevät.
 
-**Jos sama Integration code on myös julkaistun sivun käytössä**, aseta paikallisen version `.env`-tiedostoon
-`AUTO_SYNC=false`. Muuten sekä GitHubin työnkulku että paikallinen versio hakevat kumpikin muutaman tunnin
-välein, ja Metrix saa kaksinkertaisen määrän pyyntöjä. Päivitä-painike toimii asetuksesta riippumatta.
+Suositellut kokeiluarvot ovat `BATCH_INTERVAL_HOURS=6` ja `BATCH_COUNTRY_INTERVAL_S=600` (10 minuuttia).
+Aseta ne itse `.env`-tiedostoon: jos niitä ei aseteta, koodin oletukset ovat 3 tuntia ja 300 sekuntia.
+Käynnistä sovellus uudelleen asetusten muutoksen jälkeen. Päivitä-painike käsittelee seuraavan vuorossa
+olevan maan samoja aikarajoja noudattaen, ei välttämättä valittua maata.
 
-Vanhemmasta versiosta päivitettäessä tietokannan kilpailut ja hakuhistoria tyhjennetään ja haetaan uudelleen;
-ajomatkojen välimuisti säilyy. Vanhan profiilin tiedot poistuvat tiedostosta `data/settings.json`, kun oma
-sijainti seuraavan kerran asetetaan tai poistetaan.
+**Jos sama Integration code on myös GitHubin käytössä**, älä aja molempia synkronointeja yhtä aikaa.
+`AUTO_SYNC=false` poistaa vain paikallisen automaattiajon; Päivitä-painike ja vanha vienti voivat silti hakea.
+Keskeytynyt erävaraus estää seuraavat haut, kunnes se selvitetään erikseen: varmista ensin, ettei mikään
+prosessi enää käsittele varausta. Varmuuskopioi tietokanta ja hakuhistoria ennen muutoksia.
+
+Vanhoja maata vailla olevia kilpailuja ei siirretä automaattisesti minkään maan aineistoon. Tietokannan
+rakenneversiota vaihdettaessa vanhat kilpailu- ja hakutaulut voidaan tyhjentää; ota varmuuskopio ennen
+päivitystä. Ajomatkojen välimuisti säilyy. Vanhan profiilin tiedot poistuvat tiedostosta `data/settings.json`,
+kun oma sijainti seuraavan kerran asetetaan tai poistetaan.
 
 Palvelin kuuntelee vain omaa konetta (`127.0.0.1`). Se hyväksyy vain osoitteet `127.0.0.1` ja `localhost`,
 jotta toinen verkkosivu ei voi lukea kotisijaintia DNS rebinding -tempulla, eikä se tee muutoksia, joita
@@ -193,8 +221,9 @@ koneen toinen palvelin (eri portti).
 | `METRIX_INTEGRATION_CODE` | kyllä | Henkilökohtainen koodi Metrixin tilin asetuksista. Ks. [Integration code](#integration-code). Ilman sitä automaattinen päivitys ei käynnisty (lokissa varoitus). |
 | `HTTP_USER_AGENT` | suositeltava | User-Agent Metrixille ja Nominatimille. Nominatim edellyttää sovellusta yksilöivää arvoa. |
 | `SYNC_INTERVAL_HOURS` | ei | Vanhan yhden maan viennin hakuväli tunteina (oletus ja vähimmäisarvo 3). |
-| `BATCH_INTERVAL_HOURS` | ei | Paikallisen maakohtaisen erän aloitusten vähimmäisväli tunteina (oletus 6). |
-| `BATCH_COUNTRY_INTERVAL_S` | ei | Paikallisen erän maahakujen aloitusten vähimmäisväli sekunteina (oletus 600). |
+| `AUTO_SYNC` | ei | Paikallinen automaattiajo (`true` tai `false`, oletus `true`); ei estä käsin tehtävää hakua. |
+| `BATCH_INTERVAL_HOURS` | ei | Paikallisten erien aloitusten vähimmäisväli tunteina (koodin oletus 3; kokeiluarvo 6). |
+| `BATCH_COUNTRY_INTERVAL_S` | ei | Peräkkäisten maahakujen aloitusten vähimmäisväli sekunteina (koodin oletus 300; kokeiluarvo 600). |
 | `WINDOW_MONTHS` | ei | Kuinka monta kuukautta eteenpäin kisat haetaan (oletus 6, enintään 11). |
 | `DRIVING_ENABLED` | ei | `false` poistaa ajomatkat käytöstä, jolloin omaa sijaintia ei lähetetä reitityspalveluun (oletus `true`). |
 | `OSRM_BASE_URL` | ei | Reitityspalvelimen osoite (oletus julkinen `https://router.project-osrm.org`). |
@@ -360,9 +389,10 @@ korvataan. Päivämäärät, ilmoittautumisajat ja sarjarakenne säilyvät, kosk
 Metrix antoi luvan 1.12.2026 näillä ehdoilla, ja sivu noudattaa niitä:
 
 - Rajapintaa saa käyttää; Metrixin julkisia sivuja ei lueta skripteillä.
-- Paikallisen palvelimen erä hakee maat FI, EE, LV, LT ja FR järjestyksessä. Oletusarvo on vähintään
-  10 minuuttia maahakujen ja 6 tuntia erien aloitusten välillä; myös epäonnistumiset lasketaan.
-  Päivitä-painike käsittelee seuraavan vuorossa olevan maan samojen aikarajojen mukaan, ei ohita jonoa.
+- Paikallisen palvelimen erä hakee maat FI, EE, LV, LT ja FR järjestyksessä. Kokeiluarvoina voi asettaa
+  vähintään 10 minuuttia maahakujen ja 6 tuntia erien aloitusten välille; koodin oletukset ovat 5 minuuttia
+  ja 3 tuntia. Myös epäonnistumiset lasketaan. Päivitä-painike käsittelee seuraavan vuorossa olevan maan
+  samojen aikarajojen mukaan, ei ohita jonoa.
   Keskeytynyt varaus jää turvallisuussyistä käyntiin: varmista ensin, ettei mikään työntekijä ole enää
   aktiivinen, ennen kuin merkitset varauksen `finish_country`-funktiolla epäonnistuneeksi.
   GitHub Pages käyttää toistaiseksi vanhaa kolmen tunnin yhden maan aikataulua. Sen välimuisti ja
@@ -408,11 +438,12 @@ https://github.com/makecode1337/fgkisat/issues
   koordinaatit ja paikkakunta, ja tulos jäisi voimaan. Virhesivuja tai muuten käyttökelvottomia vastauksia
   ei tallenneta välimuistiin.
 - **Vajaa vastaus.** Jos rajapinta palauttaa alle puolet kannassa jo olevista saman aikavälin kilpailuista (ja
-  niitä on vähintään 20), haku hylätään ja vanha data säilyy. Jos lasku on todellinen, poista `data/app.db`.
+  niitä on vähintään 20), haku hylätään ja vanha data säilyy. Selvitä todellinen muutos ennen jatkamista;
+  älä poista tietokantaa sokkona, sillä siinä on myös synkronoinnin aikatauluhistoria.
 - **Treenit ja kokoukset.** Metrix listaa myös treeni- ja hallivuoroja sekä seurojen kokouksia kilpailuina.
   Ne näkyvät listassa muiden kisojen tapaan.
-- **Virheelliset koordinaatit.** Jos radan koordinaatit ovat Metrixissä Suomen ulkopuolella, kisa näytetään
-  varoituksen kanssa. Sen etäisyys on silloin todennäköisesti väärä.
+- **Virheelliset koordinaatit.** Jos radan koordinaatit ovat valitun maan karkean tarkistusalueen ulkopuolella,
+  kisa näytetään varoituksen kanssa. Sen etäisyys on silloin todennäköisesti väärä.
 - **Karttalaatat** tulevat OpenStreetMapin julkiselta palvelimelta, jolla ei ole toimintatakuuta ja jonka
   [käyttöehdot](https://operations.osmfoundation.org/policies/tiles/) rajoittavat raskasta käyttöä. Jos sivun
   kävijämäärä kasvaa, laatat pitää vaihtaa maksulliseen tai omaan palveluun.

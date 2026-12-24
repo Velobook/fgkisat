@@ -92,3 +92,14 @@ test("coordinates outside the valid range give an unknown distance", () => {
   assert.equal(v.distance_km, null);
   assert.equal(v.distance_kind, null);
 });
+
+test("coordinate checks use the selected country", () => {
+  for (const [country_code, lat, lng] of [
+    ["FI", 60.17, 24.94], ["EE", 59.44, 24.75], ["LV", 56.95, 24.11],
+    ["LT", 54.69, 25.28], ["FR", 48.86, 2.35], ["FR", -21.12, 55.53],
+  ]) {
+    const row = { ...doc.competitions[0], lat, lng };
+    assert.equal(Core.buildView(row, new Date(), null, { country_code }).coords_suspicious, false, country_code);
+    assert.equal(Core.buildView({ ...row, lat: 0, lng: 0 }, new Date(), null, { country_code }).coords_suspicious, true, country_code);
+  }
+});

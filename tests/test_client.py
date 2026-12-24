@@ -103,7 +103,7 @@ def test_cached_get_still_uses_the_disk_cache(tmp_path):
         return httpx.Response(200, text="registry")
 
     c = client_with(tmp_path, handler)
-    url = "https://discgolfmetrix.com/api.php?content=courses_list&country_code=FI"
+    url = "https://discgolfmetrix.com/api.php?content=courses_list&country_code=EE"
     assert c.get(url, 3600).text == "registry"
     assert c.get(url, 3600).from_cache
     assert len(calls) == 1
@@ -133,7 +133,7 @@ def test_a_failed_request_falls_back_to_the_old_copy_unless_told_not_to(tmp_path
 
 
 DAY = 24 * 3600
-REGISTRY = "https://discgolfmetrix.com/api.php?content=courses_list&country_code=FI"
+REGISTRY = "https://discgolfmetrix.com/api.php?content=courses_list&country_code=EE"
 
 
 def age_files(cache, suffix: str, hours: float) -> None:

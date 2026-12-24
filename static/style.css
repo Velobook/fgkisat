@@ -59,6 +59,8 @@ body {
 /* The site title of the disc look (theme.css). The classic look has its title in the top bar. */
 .brand { display: none; }
 .status { display: flex; align-items: center; gap: 10px; color: var(--muted); }
+.language-picker { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
+.language-picker select { border: 1px solid var(--border); border-radius: 4px; background: var(--panel); color: var(--text); padding: 3px 5px; }
 
 .layout {
   flex: 1; min-height: 0;

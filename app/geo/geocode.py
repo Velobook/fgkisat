@@ -59,7 +59,7 @@ def search_venue(s: Settings, query: str, limit: int = 2) -> list[dict]:
     return _search_raw(s, params, stale_on_error=False)
 
 
-def search(s: Settings, query: str, limit: int = 5) -> list[dict]:
+def search(s: Settings, query: str, limit: int = 5, language: str = "fi") -> list[dict]:
     q = " ".join(query.split())[:MAX_QUERY_LEN]
     if len(q) < 2:
         return []
@@ -68,7 +68,7 @@ def search(s: Settings, query: str, limit: int = 5) -> list[dict]:
         "format": "jsonv2",
         "limit": limit,
         "countrycodes": s.country_code.lower(),
-        "accept-language": "fi",
+        "accept-language": language if language in {"fi", "en", "fr", "et", "lv", "lt"} else "fi",
     }
     results = _search_raw(s, params)
     return [

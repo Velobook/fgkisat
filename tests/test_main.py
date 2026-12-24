@@ -32,13 +32,12 @@ def local(tmp_path, monkeypatch):
     init_db(s.db_path)
     calls = []
 
-    def failing_sync(settings, **kw):
-        calls.append(kw)
-        add_run(settings, datetime.now(UTC), "error", 1)  # the request went out and failed
-        return {"status": "error"}
+    def failing_sync(settings, country, now, client):
+        calls.append(country)
+        return {"status": "error", "country": country, "error": "test failure"}
 
     monkeypatch.setattr(main, "get_settings", lambda: s)
-    monkeypatch.setattr(main, "run_sync", failing_sync)
+    monkeypatch.setattr("app.metrix.batch_runner.sync_country", failing_sync)
     return s, calls
 
 
@@ -49,19 +48,18 @@ def test_a_failed_fetch_is_not_retried_at_every_check(local):
     assert len(calls) == 1
 
 
-def test_a_sync_is_due_only_after_the_interval(local):
-    s, _ = local
-    assert main._sync_due()
-    add_run(s, datetime.now(UTC) - timedelta(hours=3, minutes=1), "error", 1)
-    assert main._sync_due()
+def test_recent_legacy_request_delays_first_batch(local):
+    s, calls = local
     add_run(s, datetime.now(UTC) - timedelta(hours=2), "ok", 2)
-    assert not main._sync_due()
+    main._tick()
+    assert calls == []
 
 
-def test_a_run_without_requests_does_not_delay_the_next(local):
-    s, _ = local
+def test_legacy_failure_without_requests_does_not_delay_first_batch(local):
+    s, calls = local
     add_run(s, datetime.now(UTC) - timedelta(minutes=5), "error", 0)
-    assert main._sync_due()
+    main._tick()
+    assert calls == ["FI"]
 
 
 @pytest.mark.parametrize("auto_sync", [True, False])

@@ -78,8 +78,16 @@
     return dt.getFullYear() + "-" + pad(dt.getMonth() + 1) + "-" + pad(dt.getDate());
   }
 
-  // Rough bounding box of Finland incl. Åland; used only to flag suspicious coordinates.
-  const FINLAND_BBOX = [59.3, 70.2, 19.0, 31.7]; // lat_min, lat_max, lng_min, lng_max
+  // Keep these coarse envelopes in sync with app/geo/countries.py.
+  const COUNTRY_BOUNDS = {
+    FI: [[59.3, 70.2, 19.0, 31.7]],
+    EE: [[57.4, 59.8, 21.7, 28.3]],
+    LV: [[55.5, 58.2, 20.8, 28.3]],
+    LT: [[53.8, 56.6, 20.8, 27.0]],
+    FR: [[41.2, 51.2, -5.3, 9.7], [15.8, 16.6, -61.9, -61.0],
+      [14.3, 14.9, -61.3, -60.7], [2.0, 5.9, -54.7, -51.5],
+      [-21.5, -20.8, 55.1, 55.9], [-13.1, -12.5, 44.9, 45.4]],
+  };
 
   /**
    * Earliest and latest moment (ms) of a registration bound; null for an open end. A bound is
@@ -159,9 +167,10 @@
         kind = "straight_line";
       }
     }
-    const suspicious =
-      hasCoords &&
-      !(row.lat >= FINLAND_BBOX[0] && row.lat <= FINLAND_BBOX[1] && row.lng >= FINLAND_BBOX[2] && row.lng <= FINLAND_BBOX[3]);
+    const country = (meta && meta.country_code) || "FI";
+    if (!Object.hasOwn(COUNTRY_BOUNDS, country)) throw new Error("unsupported country: " + country);
+    const suspicious = hasCoords && !COUNTRY_BOUNDS[country].some(([south, north, west, east]) =>
+      row.lat >= south && row.lat <= north && row.lng >= west && row.lng <= east);
     const baseUrl = (meta && meta.metrix_base_url) || "https://discgolfmetrix.com";
     const rounded = dist === null ? null : round1(dist);
 

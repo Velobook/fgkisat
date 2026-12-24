@@ -14,9 +14,7 @@
 })(typeof self !== "undefined" ? self : this, function (Core) {
   "use strict";
 
-  // The data file version this page reads (app/export.py). 3: registration bounds may be
-  // intervals, which core.js reads; any other version is refused rather than misread.
-  const SCHEMA_VERSION = 3;
+  const COUNTRIES = ["FI", "EE", "LV", "LT", "FR"];
   const HOME_KEY = "dgm.home";
   // Earlier versions stored a player profile (rating, birth year, gender) under this key.
   // It is no longer used, so it is removed from the browser on the first request.
@@ -128,17 +126,34 @@
     const r = await api.fetch(api.dataUrl, opts);
     if (!r.ok) throw new ApiError(r.status, api.dataUrl);
     const d = await r.json();
-    if (
-      !d ||
-      d.schema_version !== SCHEMA_VERSION ||
-      !Array.isArray(d.competitions) ||
-      typeof d.generated_at !== "string" ||
-      !d.window ||
-      typeof d.window.to !== "string"
-    ) {
-      throw new ApiError(500, "unsupported data file");
-    }
+    const validLegacy = d && d.schema_version === 3 && Array.isArray(d.competitions) &&
+      typeof d.generated_at === "string" && d.window && typeof d.window.to === "string";
+    const validCountries = d && d.schema_version === 4 && d.countries && COUNTRIES.every((country) => {
+      const entry = d.countries[country];
+      return entry && Array.isArray(entry.competitions) &&
+        ((entry.generated_at === null && entry.window === null && entry.competitions.length === 0) ||
+          (typeof entry.generated_at === "string" && Number.isFinite(Date.parse(entry.generated_at)) &&
+           entry.window && typeof entry.window.to === "string")) &&
+        [null, "ok", "error", "running"].includes(entry.last_run_status);
+    });
+    if (!validLegacy && !validCountries) throw new ApiError(500, "unsupported data file");
     return d;
+  }
+
+  function selectedCountry(q) {
+    const country = q.has("country_code") ? q.get("country_code") :
+      (typeof window !== "undefined" && window.APP_CONFIG?.countryCode) || "FI";
+    if (!COUNTRIES.includes(country)) throw new ApiError(422, "invalid country_code");
+    return country;
+  }
+
+  function countryData(d, q) {
+    const country = selectedCountry(q);
+    if (d.schema_version === 4) return { ...d.countries[country], metrix_base_url: d.metrix_base_url, country };
+    if (q.has("country_code")) {
+      return { generated_at: null, window: null, last_run_status: null, competitions: [], country };
+    }
+    return { ...d, country };
   }
 
   function reloadDoc() {
@@ -180,7 +195,7 @@
   function buildViews(d) {
     const now = api.now();
     const home = getHome();
-    return { home: home, views: d.competitions.map((row) => Core.buildView(row, now, home, d)) };
+    return { home: home, views: d.competitions.map((row) => Core.buildView(row, now, home, { ...d, country_code: d.country })) };
   }
 
   // -------------------------------------------------------------- endpoints
@@ -234,7 +249,7 @@
   }
 
   async function competitions(q) {
-    const d = await loadDoc(false, false);
+    const d = countryData(await loadDoc(false, false), q);
     const built = buildViews(d);
     const views = built.views;
     const crit = criteriaFromQuery(q, built.home !== null);
@@ -257,35 +272,39 @@
     };
   }
 
-  async function status(force) {
-    let d = null;
+  async function status(force, q) {
+    let documentData = null;
     try {
-      d = await loadDoc(true, force);
+      documentData = await loadDoc(true, force);
     } catch (e) {
       /* reported below as a failed run */
     }
+    const d = documentData ? countryData(documentData, q) : null;
     const now = api.now();
     const today = Core.isoDay(now);
     const fallbackTo = Core.isoDay(new Date(now.getFullYear(), now.getMonth() + 6, now.getDate()));
-    const age = d ? now.getTime() - Date.parse(d.generated_at) : null;
+    const age = d && d.generated_at ? now.getTime() - Date.parse(d.generated_at) : null;
     // The window starts today in the viewer's time, not on the day the data was fetched:
     // with older data the default view must not present played competitions as upcoming.
-    const to = d && d.window.to >= today ? d.window.to : fallbackTo;
+    const to = d && d.window && d.window.to >= today ? d.window.to : fallbackTo;
     return {
       last_success_at: d ? d.generated_at : null,
-      last_run: lastLoadFailed ? { status: "error" } : null,
+      last_run: lastLoadFailed ? { status: "error" } : d && d.last_run_status ? { status: d.last_run_status } : null,
       sync: { running: false, phase: "", done: 0, total: 0 },
       window: { from: today, to: to },
       stale: age !== null && age > STALE_MS,
       static_site: true,
+      country_supported: documentData ? documentData.schema_version === 4 : false,
     };
   }
 
   async function geocode(q) {
     const text = (q.get("q") || "").trim().split(/\s+/).join(" ").slice(0, 200);
     if (text.length < 2) return [];
+    const language = typeof I18n !== "undefined" ? I18n.current : "fi";
+    const country = selectedCountry(q);
     const params = new URLSearchParams({
-      q: text, format: "jsonv2", limit: "5", countrycodes: "fi", "accept-language": "fi",
+      q: text, format: "jsonv2", limit: "5", countrycodes: country.toLowerCase(), "accept-language": language,
     });
     const r = await api.fetch(api.nominatimUrl + "/search?" + params.toString());
     if (!r.ok) throw new ApiError(502, "address search failed");
@@ -308,9 +327,9 @@
     removeLegacyKeys();
 
     if (key === "GET /api/competitions") return competitions(q);
-    if (key === "GET /api/status") return status(false);
+    if (key === "GET /api/status") return status(false, q);
     if (key === "POST /api/refresh") {
-      await status(true);
+      await status(true, q);
       return { started: true };
     }
     if (key === "GET /api/home") return getHome();

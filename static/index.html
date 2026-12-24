@@ -6,13 +6,13 @@
   <!-- GitHub Pages cannot send headers, so the policy lives here. Leaflet positions its
        elements with inline styles, hence 'unsafe-inline' for styles only. -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tile.openstreetmap.org; connect-src 'self' https://nominatim.openstreetmap.org; object-src 'none'; base-uri 'none'; form-action 'self'">
-  <title>Frisbeegolfkilpailut kartalla</title>
-  <meta name="description" content="Suomen tulevat frisbeegolfkilpailut kartalla ja listana. Suodata ajankohdan, etäisyyden ja ilmoittautumisen mukaan. Tiedot Disc Golf Metrixistä.">
+  <title data-i18n="title.site">Frisbeegolfkilpailut kartalla</title>
+  <meta name="description" data-i18n-content="title.description" content="Suomen tulevat frisbeegolfkilpailut kartalla ja listana. Suodata ajankohdan, etäisyyden ja ilmoittautumisen mukaan. Tiedot Disc Golf Metrixistä.">
   <!-- Link previews in chats and social media (Open Graph). -->
   <meta property="og:type" content="website">
   <meta property="og:locale" content="fi_FI">
-  <meta property="og:title" content="Frisbeegolfkilpailut kartalla">
-  <meta property="og:description" content="Suomen tulevat frisbeegolfkilpailut kartalla ja listana. Suodata ajankohdan, etäisyyden ja ilmoittautumisen mukaan. Tiedot Disc Golf Metrixistä.">
+  <meta property="og:title" data-i18n-content="title.site" content="Frisbeegolfkilpailut kartalla">
+  <meta property="og:description" data-i18n-content="title.description" content="Suomen tulevat frisbeegolfkilpailut kartalla ja listana. Suodata ajankohdan, etäisyyden ja ilmoittautumisen mukaan. Tiedot Disc Golf Metrixistä.">
   <meta property="og:url" content="https://frisbeegolfkisat.fi/">
   <meta property="og:image" content="https://frisbeegolfkisat.fi/og.png">
   <meta property="og:image:width" content="1200">
@@ -29,99 +29,115 @@
 <body>
   <header class="topbar">
     <h1>Frisbeegolfkilpailut <span class="muted">· Disc Golf Metrix</span></h1>
-    <a class="jump" href="#filters">Suodattimet ↓</a>
+    <a class="jump" href="#filters" data-i18n="header.filters">Suodattimet ↓</a>
     <div class="status">
-      <span id="status-text">Ladataan…</span>
-      <button id="refresh-btn" type="button">Päivitä</button>
-      <button id="theme-toggle" type="button" class="link" title="Vaihda uuden ja alkuperäisen ulkoasun välillä"></button>
-      <button id="about-btn" type="button" class="link" hidden>Tietoa sivusta</button>
+      <label class="language-picker"><span data-i18n="language.label">Kieli</span>
+        <select id="language-select" data-i18n-aria-label="language.label" aria-label="Language">
+          <option value="fi">Suomi</option><option value="en">English</option><option value="fr">Français</option><option value="et">Eesti</option><option value="lv">Latviešu</option><option value="lt">Lietuvių</option>
+        </select>
+      </label>
+      <span id="status-text" data-i18n="common.loading">Ladataan…</span>
+      <button id="refresh-btn" type="button" data-i18n="common.refresh">Päivitä</button>
+      <button id="theme-toggle" type="button" class="link" data-i18n-title="header.themeTitle" title="Vaihda uuden ja alkuperäisen ulkoasun välillä"></button>
+      <button id="about-btn" type="button" class="link" data-i18n="header.about" hidden>Tietoa sivusta</button>
     </div>
   </header>
 
   <main class="layout">
     <div class="brand">
-      <h1>Frisbeegolfkilpailut kartalla</h1>
-      <p>Suomen tulevat kisat · <span>tiedot
+      <h1 data-i18n="title.site">Frisbeegolfkilpailut kartalla</h1>
+      <p><span data-i18n="title.futureCompetitions">Suomen tulevat kisat</span> · <span><span data-i18n="title.dataSource">tiedot</span>
         <a href="https://discgolfmetrix.com" target="_blank" rel="noopener">Disc Golf Metrixistä</a></span></p>
     </div>
 
-    <aside class="filters" id="filters" aria-label="Suodattimet">
+    <aside class="filters" id="filters" data-i18n-aria-label="filters.title" aria-label="Suodattimet">
       <div id="status-slot" class="status-slot"></div>
       <div class="filters-toolbar">
-        <h2 class="filters-title">Suodattimet</h2>
-        <button id="sections-open" type="button" class="link">Näytä kaikki</button>
-        <button id="sections-close" type="button" class="link">Piilota kaikki</button>
+        <h2 class="filters-title" data-i18n="filters.title">Suodattimet</h2>
+        <button id="sections-open" type="button" class="link" data-i18n="filters.showAll">Näytä kaikki</button>
+        <button id="sections-close" type="button" class="link" data-i18n="filters.hideAll">Piilota kaikki</button>
       </div>
 
+      <label id="country-picker" hidden><span data-i18n="country.label">Maa</span>
+        <select id="country-select" data-i18n-aria-label="country.label" aria-label="Country">
+          <option value="FI" data-i18n="country.FI">Suomi</option>
+          <option value="EE" data-i18n="country.EE">Viro</option>
+          <option value="LV" data-i18n="country.LV">Latvia</option>
+          <option value="LT" data-i18n="country.LT">Liettua</option>
+          <option value="FR" data-i18n="country.FR">Ranska</option>
+          <option value="legacy" id="legacy-option" data-i18n="country.legacy" hidden disabled>Vanha aineisto (maa ei tiedossa)</option>
+        </select>
+      </label>
+
       <details class="fsec" data-key="dates" open>
-        <summary>Ajankohta <span class="active-dot" title="Suodatin käytössä"></span></summary>
-        <label>Aikaväli <select id="f-date-preset"><option value="all">Kaikki</option></select></label>
-        <label>Alkupäivä <input id="f-date-from" type="date"></label>
-        <label>Loppupäivä <input id="f-date-to" type="date"></label>
-        <label class="check"><input id="f-weekends" type="checkbox"> Vain viikonloput</label>
-        <p class="hint">Rajaus koskee kilpailun alkamispäivää. Viikonloppuun lasketaan kilpailut, joiden jokin päivä on lauantai tai sunnuntai.</p>
+        <summary><span data-i18n="filters.dates">Ajankohta</span> <span class="active-dot" data-i18n-title="filters.active" title="Suodatin käytössä"></span></summary>
+        <label><span data-i18n="filters.dateRange">Aikaväli</span> <select id="f-date-preset"><option value="all" data-i18n="common.all">Kaikki</option></select></label>
+        <label><span data-i18n="filters.from">Alkupäivä</span> <input id="f-date-from" type="date"></label>
+        <label><span data-i18n="filters.to">Loppupäivä</span> <input id="f-date-to" type="date"></label>
+        <label class="check"><input id="f-weekends" type="checkbox"> <span data-i18n="filters.weekends">Vain viikonloput</span></label>
+        <p class="hint" data-i18n="filters.dateHint">Rajaus koskee kilpailun alkamispäivää. Viikonloppuun lasketaan kilpailut, joiden jokin päivä on lauantai tai sunnuntai.</p>
       </details>
 
       <details class="fsec" data-key="home" open>
-        <summary>Sijainti ja etäisyys <span class="active-dot" title="Suodatin käytössä"></span></summary>
-        <p id="home-label" class="muted">Sijaintia ei ole asetettu</p>
+        <summary><span data-i18n="filters.home">Sijainti ja etäisyys</span> <span class="active-dot" data-i18n-title="filters.active" title="Suodatin käytössä"></span></summary>
+        <p id="home-label" class="muted" data-i18n="filters.homeUnset">Sijaintia ei ole asetettu</p>
         <form id="geocode-form" class="row">
-          <input id="geocode-q" type="search" placeholder="Osoite tai paikkakunta" autocomplete="off">
-          <button type="submit">Hae</button>
+          <input id="geocode-q" type="search" data-i18n-placeholder="filters.addressPlaceholder" placeholder="Osoite tai paikkakunta" autocomplete="off">
+          <button type="submit" data-i18n="common.search">Hae</button>
         </form>
         <ul id="geocode-results" class="geocode-results"></ul>
         <div class="row row-wrap">
-          <button id="pick-home-btn" type="button">Valitse kartalta</button>
-          <button id="locate-btn" type="button" title="Selain kysyy luvan sijainnin käyttöön">Käytä nykyistä sijaintia</button>
+          <button id="pick-home-btn" type="button" data-i18n="filters.pickMap">Valitse kartalta</button>
+          <button id="locate-btn" type="button" data-i18n="filters.locate" data-i18n-title="filters.locateTitle" title="Selain kysyy luvan sijainnin käyttöön">Käytä nykyistä sijaintia</button>
         </div>
         <div class="row">
-          <button id="clear-home-btn" type="button" class="link">Poista sijainti</button>
+          <button id="clear-home-btn" type="button" class="link" data-i18n="filters.clearHome">Poista sijainti</button>
         </div>
-        <label class="sub-label">Enimmäisetäisyys</label>
+        <label class="sub-label" data-i18n="filters.maxDistance">Enimmäisetäisyys</label>
         <input id="f-max-km" type="range" min="10" max="800" step="10" value="800">
-        <div id="max-km-label" class="muted">Ei rajausta</div>
+        <div id="max-km-label" class="muted" data-i18n="filters.noLimit">Ei rajausta</div>
       </details>
 
       <details class="fsec" data-key="registration" open>
-        <summary>Ilmoittautuminen <span class="active-dot" title="Suodatin käytössä"></span></summary>
+        <summary><span data-i18n="filters.registration">Ilmoittautuminen</span> <span class="active-dot" data-i18n-title="filters.active" title="Suodatin käytössä"></span></summary>
         <div class="seg" role="radiogroup">
-          <label><input type="radio" name="f-reg" value="any" checked> Kaikki</label>
-          <label><input type="radio" name="f-reg" value="open"> Auki</label>
-          <label><input type="radio" name="f-reg" value="not_open"> Suljettu</label>
+          <label><input type="radio" name="f-reg" value="any" checked> <span data-i18n="common.all">Kaikki</span></label>
+          <label><input type="radio" name="f-reg" value="open"> <span data-i18n="filters.open">Auki</span></label>
+          <label><input type="radio" name="f-reg" value="not_open"> <span data-i18n="filters.closed">Suljettu</span></label>
         </div>
       </details>
 
       <details class="fsec" data-key="duration">
-        <summary>Kesto <span class="active-dot" title="Suodatin käytössä"></span></summary>
+        <summary><span data-i18n="filters.duration">Kesto</span> <span class="active-dot" data-i18n-title="filters.active" title="Suodatin käytössä"></span></summary>
         <div class="row">
-          <input id="f-min-days" type="number" min="1" placeholder="Vähintään (pv)">
+          <input id="f-min-days" type="number" min="1" data-i18n-placeholder="filters.minDays" placeholder="Vähintään (pv)">
           <span>–</span>
-          <input id="f-max-days" type="number" min="1" placeholder="Enintään (pv)">
+          <input id="f-max-days" type="number" min="1" data-i18n-placeholder="filters.maxDays" placeholder="Enintään (pv)">
         </div>
       </details>
 
       <div class="filters-footer">
-        <button id="reset-btn" type="button">Tyhjennä suodattimet</button>
+        <button id="reset-btn" type="button" data-i18n="filters.reset">Tyhjennä suodattimet</button>
       </div>
     </aside>
 
     <section class="map-wrap">
       <div id="map"></div>
-      <div id="pick-hint" class="pick-hint" hidden>Valitse sijainti klikkaamalla karttaa · Esc peruu</div>
+      <div id="pick-hint" class="pick-hint" data-i18n="map.pickHint" hidden>Valitse sijainti klikkaamalla karttaa · Esc peruu</div>
     </section>
 
-    <section class="results" aria-label="Tulokset">
+    <section class="results" data-i18n-aria-label="results.aria" aria-label="Tulokset">
       <div class="results-head">
         <div class="tabs" role="tablist">
-          <button id="tab-comps" type="button" class="tab active" role="tab">Kilpailut</button>
-          <button id="tab-series" type="button" class="tab" role="tab">Sarjat</button>
-          <button id="tab-weekly" type="button" class="tab" role="tab">Viikkokisat</button>
+          <button id="tab-comps" type="button" class="tab active" role="tab" data-i18n="tabs.competitions">Kilpailut</button>
+          <button id="tab-series" type="button" class="tab" role="tab" data-i18n="tabs.series">Sarjat</button>
+          <button id="tab-weekly" type="button" class="tab" role="tab" data-i18n="tabs.weekly">Viikkokisat</button>
         </div>
-        <input id="list-search" type="search" placeholder="Hae nimellä tai radalla" autocomplete="off" aria-label="Hae listasta">
+        <input id="list-search" type="search" data-i18n-placeholder="searchUi.placeholder" data-i18n-aria-label="searchUi.aria" placeholder="Hae nimellä tai radalla" autocomplete="off" aria-label="Hae listasta">
       </div>
       <div id="series-chip" class="series-chip" hidden>
-        Sarja: <b id="series-chip-name"></b>
-        <button id="series-chip-clear" type="button" class="link" title="Poista sarjarajaus">✕ Poista rajaus</button>
+        <span data-i18n="tabs.seriesChip">Sarja:</span> <b id="series-chip-name"></b>
+        <button id="series-chip-clear" type="button" class="link" data-i18n="common.removeFilter" data-i18n-title="common.removeFilter" title="Poista sarjarajaus">✕ <span data-i18n="common.removeFilter">Poista rajaus</span></button>
       </div>
       <div id="result-summary" class="summary"></div>
       <div id="unknown-note" class="unknown-note"></div>
@@ -130,16 +146,16 @@
       <ol id="weekly-list" class="comp-list" hidden></ol>
     </section>
 
-    <aside id="venue-panel" class="venue-panel" aria-label="Radan kilpailut" hidden></aside>
+    <aside id="venue-panel" class="venue-panel" data-i18n-aria-label="tabs.venuePanel" aria-label="Radan kilpailut" hidden></aside>
   </main>
 
   <dialog id="about" class="about" aria-labelledby="about-title">
-    <form method="dialog"><button class="about-close" aria-label="Sulje">✕</button></form>
-    <h2 id="about-title">Tietoa sivusta</h2>
-    <p>Sivu näyttää Suomen tulevat frisbeegolfkilpailut kartalla ja listana. Se on ei-kaupallinen, eikä sitä
+    <form method="dialog"><button class="about-close" data-i18n-aria-label="common.close" aria-label="Sulje">✕</button></form>
+    <h2 id="about-title" data-i18n="about.title">Tietoa sivusta</h2>
+    <p data-i18n="about.intro">Sivu näyttää Suomen tulevat frisbeegolfkilpailut kartalla ja listana. Se on ei-kaupallinen, eikä sitä
       ylläpidä Disc Golf Metrix.</p>
 
-    <h3>Mistä tiedot tulevat</h3>
+    <h3 data-i18n="about.whereTitle">Mistä tiedot tulevat</h3>
     <p>Kilpailut haetaan <a href="https://discgolfmetrix.com" target="_blank" rel="noopener">Disc Golf Metrixin</a>
       rajapinnasta Metrixin luvalla muutaman tunnin välein. Viimeisin hakuaika näkyy kohdassa "Päivitetty".
       Sivulla näkyvät vain Metrixin julkiset kilpailut.</p>
@@ -150,11 +166,11 @@
       kilpailupaikoista on paikannettu radan nimen perusteella, ja niissä on merkintä likimääräisestä
       sijainnista.</p>
 
-    <h3>Mitä sinusta tallennetaan</h3>
-    <p>Oma sijaintisi tallentuu vain tähän selaimeen. Sitä ei lähetetä minnekään, ja se poistuu, kun painat
+    <h3 data-i18n="about.privacyTitle">Mitä sinusta tallennetaan</h3>
+    <p data-i18n="about.privacy">Oma sijaintisi tallentuu vain tähän selaimeen. Sitä ei lähetetä minnekään, ja se poistuu, kun painat
       "Poista sijainti" tai tyhjennät selaimen sivustotiedot. Sivu ei käytä evästeitä eikä kävijäseurantaa.</p>
 
-    <h3>Mihin selaimesi ottaa yhteyttä</h3>
+    <h3 data-i18n="about.connectionsTitle">Mihin selaimesi ottaa yhteyttä</h3>
     <ul>
       <li>Sivu ja kilpailutiedot ladataan GitHub Pagesista. GitHub näkee IP-osoitteesi, kuten mikä tahansa
         verkkosivun palvelin.</li>
@@ -162,9 +178,9 @@
       <li>Osoitehaku lähettää kirjoittamasi hakusanan OpenStreetMapin Nominatim-palveluun, vain kun painat Hae.
         Voit sen sijaan valita sijainnin kartalta tai käyttää selaimen paikannusta.</li>
     </ul>
-    <p>Etäisyydet ovat linnuntietä, ja ne lasketaan selaimessasi. Sijaintiasi ei lähetetä reitityspalveluun.</p>
+    <p data-i18n="about.distanceNote">Etäisyydet ovat linnuntietä, ja ne lasketaan selaimessasi. Sijaintiasi ei lähetetä reitityspalveluun.</p>
 
-    <h3>Palaute ja lähdekoodi</h3>
+    <h3 data-i18n="about.feedbackTitle">Palaute ja lähdekoodi</h3>
     <p>Virheistä ja toiveista voi kertoa sivun
       <a href="https://github.com/makecode1337/fgkisat/issues" target="_blank" rel="noopener">GitHub-sivulla</a>
       (vaatii GitHub-tunnuksen). Kilpailuihin ja ilmoittautumiseen liittyvissä asioissa ota yhteyttä kilpailun
@@ -172,12 +188,13 @@
       <a href="https://github.com/makecode1337/fgkisat" target="_blank" rel="noopener">GitHubissa</a>
       MIT-lisenssillä.</p>
 
-    <h3>Lähteet</h3>
+    <h3 data-i18n="about.sourcesTitle">Lähteet</h3>
     <p>Kilpailutiedot © Disc Golf Metrix ja kilpailujen järjestäjät. Kartta ja osoitehaku
       © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMapin tekijät</a>.
       Karttakirjasto <a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>.</p>
   </dialog>
 
+  <script src="i18n.js"></script>
   <script src="vendor/leaflet/leaflet.js"></script>
   <script src="core.js"></script>
   <script src="venues.js"></script>

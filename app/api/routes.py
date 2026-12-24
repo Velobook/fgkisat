@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import threading
 from datetime import UTC, date, datetime
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -13,20 +13,25 @@ from app.db import last_successful_sync, latest_sync, session
 from app.filters import Criteria, apply_filters, build_view, summarize_series
 from app.geo import geocode, routing
 from app.geo.distance import Point
+from app.metrix.batch_runner import run_due_country
 from app.metrix.client import FetchError
-from app.metrix.sync import STATE, add_months, run_sync, seconds_until_request_allowed
+from app.metrix.country_sync import COUNTRY_TIMEZONES
+from app.metrix.sync import STATE, add_months
 
+Country = Literal["FI", "EE", "LV", "LT", "FR"]
 router = APIRouter(prefix="/api")
 
-_last_manual_refresh: datetime | None = None
-_refresh_lock = threading.Lock()
 
-
-def _load_views(now: datetime):
+def _load_views(now: datetime, country: Country | None = None):
     s = get_settings()
     home = settings_store.get_home_point(s.settings_file)
     with session(s.db_path) as conn:
-        rows = [dict(r) for r in conn.execute("SELECT * FROM competitions")]
+        if country is None:
+            rows = [dict(r) for r in conn.execute("SELECT * FROM competitions")]
+        else:
+            rows = [dict(r) for r in conn.execute(
+                "SELECT * FROM country_competitions WHERE country_code=?", (country,)
+            )]
     provider, driving_status = None, "disabled" if not s.driving_enabled else "no_home"
     if home and s.driving_enabled:
         dests = []
@@ -39,8 +44,8 @@ def _load_views(now: datetime):
         table, driving_status = routing.ensure_table(s, home, dests)
         if table:
             provider = routing.DrivingProvider(table)
-    _load_views.driving_status = driving_status
-    return [build_view(r, now, home, provider=provider, base_url=s.metrix_base_url) for r in rows], home
+    return ([build_view(r, now, home, provider=provider, base_url=s.metrix_base_url,
+                        country_code=country or s.country_code) for r in rows], home, driving_status)
 
 
 @router.get("/competitions")
@@ -54,9 +59,10 @@ def competitions(
     include_hidden: bool = False,
     series: str | None = Query(None, max_length=300),
     weekends_only: bool = False,
+    country_code: Country | None = None,
 ):
     now = datetime.now(UTC)
-    views, home = _load_views(now)
+    views, home, driving_status = _load_views(now, country_code)
     crit = Criteria(
         date_from=date_from,
         date_to=date_to,
@@ -83,7 +89,7 @@ def competitions(
         "total": res.total_before_filters,
         "excluded_unknown": res.excluded_unknown,
         "has_home": home is not None,
-        "driving_status": getattr(_load_views, "driving_status", "no_home"),
+        "driving_status": driving_status,
         "distance_kind": "driving" if any(v.distance_kind == "driving" for v in res.items) else "straight_line",
         "max_km_applied": crit.max_km is not None,
         "items": [v.to_dict() for v in res.items],
@@ -113,15 +119,22 @@ def delete_home():
 
 
 @router.get("/geocode")
-def geocode_search(q: str = Query(..., min_length=2, max_length=200)):
+def geocode_search(
+    q: str = Query(..., min_length=2, max_length=200),
+    language: Literal["fi", "en", "fr", "et", "lv", "lt"] = "fi",
+    country_code: Country | None = None,
+):
     try:
-        return geocode.search(get_settings(), q)
+        settings = get_settings()
+        if country_code is not None:
+            settings = settings.model_copy(update={"country_code": country_code})
+        return geocode.search(settings, q, language=language)
     except FetchError as e:
         raise HTTPException(502, "Address search failed") from e
 
 
 @router.get("/route")
-def route(competition_id: int):
+def route(competition_id: int, country_code: Country | None = None):
     """Driving route from home to a competition's venue: {km, minutes, coords: [[lat, lng], ...]}."""
     s = get_settings()
     home = settings_store.get_home_point(s.settings_file)
@@ -130,7 +143,13 @@ def route(competition_id: int):
     if not s.driving_enabled:
         raise HTTPException(404, "Driving routes disabled")
     with session(s.db_path) as conn:
-        row = conn.execute("SELECT lat, lng FROM competitions WHERE id=?", (competition_id,)).fetchone()
+        if country_code is None:
+            row = conn.execute("SELECT lat, lng FROM competitions WHERE id=?", (competition_id,)).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT lat, lng FROM country_competitions WHERE country_code=? AND id=?",
+                (country_code, competition_id),
+            ).fetchone()
     if not row or row["lat"] is None or row["lng"] is None:
         raise HTTPException(404, "Competition has no known location")
     try:
@@ -140,17 +159,39 @@ def route(competition_id: int):
 
 
 @router.get("/status")
-def status():
+def status(country_code: Country | None = None):
     s = get_settings()
     with session(s.db_path) as conn:
-        ok = last_successful_sync(conn)
-        last = latest_sync(conn)
-    today = date.today()
+        if country_code is None:
+            ok = last_successful_sync(conn)
+            last = latest_sync(conn)
+        else:
+            ok = conn.execute(
+                "SELECT * FROM country_sync_runs WHERE country_code=? AND status='ok' ORDER BY id DESC LIMIT 1",
+                (country_code,),
+            ).fetchone()
+            last = conn.execute(
+                "SELECT * FROM country_sync_runs WHERE country_code=? ORDER BY id DESC LIMIT 1", (country_code,)
+            ).fetchone()
+        batch_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_batch_countries'"
+        ).fetchone()
+        pending = conn.execute(
+            "SELECT country_code FROM sync_batch_countries WHERE status='running' LIMIT 1"
+        ).fetchone() if batch_exists else None
+        legacy_available = conn.execute("SELECT 1 FROM competitions LIMIT 1").fetchone() is not None
+        country_available = conn.execute(
+            "SELECT 1 FROM country_sync_runs WHERE status='ok' LIMIT 1"
+        ).fetchone() is not None
+    today = datetime.now(ZoneInfo(COUNTRY_TIMEZONES[country_code])).date() if country_code else date.today()
     return {
         "last_success_at": ok["finished_at"] if ok else None,
         "without_coordinates": ok["without_coordinates"] if ok else None,
         "last_run": dict(last) if last else None,
         "sync": STATE.snapshot(),
+        "batch_pending_country": pending["country_code"] if pending else None,
+        "legacy_available": legacy_available,
+        "country_available": country_available,
         "window": {"from": today.isoformat(), "to": add_months(today, s.window_months).isoformat()},
         "sync_interval_hours": s.sync_interval_hours,
         "manual_refresh_cooldown_s": s.manual_refresh_cooldown_s,
@@ -159,24 +200,12 @@ def status():
 
 @router.post("/refresh", status_code=202)
 def refresh():
-    """Start a sync now, unless one ran recently: each sync is a request to the Metrix API."""
-    global _last_manual_refresh
-    s = get_settings()
-    with _refresh_lock:
-        if STATE.running:
-            return {"started": False, "reason": "already_running"}
-        now = datetime.now(UTC)
-        with session(s.db_path) as conn:
-            wait = seconds_until_request_allowed(conn, now, s.manual_refresh_cooldown_s)
-        # A click right after another is refused even before that run is in the database.
-        if _last_manual_refresh is not None:
-            since_click = (now - _last_manual_refresh).total_seconds()
-            wait = max(wait, int(s.manual_refresh_cooldown_s - since_click))
-        if wait > 0:
-            return {"started": False, "reason": "cooldown", "retry_after_s": wait}
-        _last_manual_refresh = now
-    threading.Thread(
-        target=run_sync, args=(s,), kwargs={"min_interval_s": s.manual_refresh_cooldown_s},
-        daemon=True, name="manual-sync",
-    ).start()
-    return {"started": True}
+    """Run the next due country, subject to the same schedule as automatic updates."""
+    result = run_due_country(get_settings())
+    if result["status"] == "waiting":
+        return {"started": False, "reason": "cooldown", "retry_after_s": result["retry_after_s"]}
+    if result["status"] == "running":
+        return {"started": False, "reason": "already_running"}
+    if result["status"] != "ok":
+        raise HTTPException(502, result.get("error", "Country sync failed"))
+    return {"started": True, "country": result["country"]}

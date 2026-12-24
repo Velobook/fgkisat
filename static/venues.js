@@ -39,7 +39,7 @@
   // The marker stands at one spot of the venue, never at a computed midpoint: the busiest one with
   // Metrix's own coordinates, or the busiest one if none has them. The venue takes that spot's key
   // and is named after its park. Venues come busiest first.
-  function buildVenues(items) {
+  function buildVenues(items, unknownCourse = UNKNOWN_COURSE, locale = "fi") {
     const spots = new Map();
     for (const c of items) {
       if (c.lat == null || c.lng == null) continue;
@@ -60,8 +60,8 @@
       const v = { key: marked.key, lat: marked.lat, lng: marked.lng, approx: !marked.exact };
       v.items = g.flatMap((s) => s.items).sort(byStart);
       const park = commonPark([...marked.items].sort(byStart)) || commonPark(v.items);
-      v.name = park || v.items[0].location_note || UNKNOWN_COURSE;
-      v.courses = courseList(v.items, v.name);
+      v.name = park || v.items[0].location_note || unknownCourse;
+      v.courses = courseList(v.items, v.name, unknownCourse, locale);
       // The courses Metrix names; at least one, as the competitions are held somewhere.
       v.courseCount = Math.max(1, v.courses.filter((k) => k.name).length);
       v.suspicious = v.items.some((c) => c.coords_suspicious);
@@ -79,14 +79,14 @@
 
   // The venue's courses, busiest first. `slot` numbers them for the colours that tell them apart.
   // Competitions whose course Metrix does not name share one entry, "Rata ei tiedossa".
-  function courseList(items, ownPark) {
+  function courseList(items, ownPark, unknownCourse = UNKNOWN_COURSE, locale = "fi") {
     const byName = new Map();
     for (const c of items) {
       const name = c.course_name || "";
-      if (!byName.has(name)) byName.set(name, { name, label: name ? courseLabel(c, ownPark) : UNKNOWN_COURSE, count: 0 });
+      if (!byName.has(name)) byName.set(name, { name, label: name ? courseLabel(c, ownPark) : unknownCourse, count: 0 });
       byName.get(name).count++;
     }
-    const courses = [...byName.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "fi"));
+    const courses = [...byName.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, locale));
     courses.forEach((k, i) => (k.slot = i));
     return courses;
   }

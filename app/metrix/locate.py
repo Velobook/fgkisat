@@ -18,13 +18,12 @@ from __future__ import annotations
 
 import html
 import json
-import math
 import re
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from app.filters import FINLAND_BBOX
+from app.geo.countries import in_country_bounds
 from app.geo.distance import valid_coordinates
 
 # Nominatim result categories that plausibly describe a disc golf venue.
@@ -106,15 +105,13 @@ class CourseRegistry:
         return self._by_id.get(course_id) if course_id is not None else None
 
 
-def _nominatim_coords(r: dict) -> tuple[float, float] | None:
-    """A Nominatim result's coordinates, or None when they are missing, not numbers or not
-    in Finland (a name can match a place abroad)."""
+def _nominatim_coords(r: dict, country_code: str = "FI") -> tuple[float, float] | None:
+    """Return coordinates only when they lie within the country's coarse envelope."""
     try:
         lat, lng = float(r["lat"]), float(r["lon"])
     except (KeyError, TypeError, ValueError):
         return None
-    lat_min, lat_max, lng_min, lng_max = FINLAND_BBOX
-    if not (math.isfinite(lat) and math.isfinite(lng) and lat_min <= lat <= lat_max and lng_min <= lng <= lng_max):
+    if not valid_coordinates(lat, lng) or not in_country_bounds(country_code, lat, lng):
         return None
     return lat, lng
 
@@ -147,6 +144,7 @@ def resolve(
     registry: CourseRegistry | None,
     geocode: GeocodeFn | None,
     course_id: int | None = None,
+    country_code: str = "FI",
 ) -> Location | None:
     city = None
     if registry is not None:
@@ -174,7 +172,7 @@ def resolve(
         return None
     for q in nominatim_queries(venue, city):
         r = _unique_venue(geocode(q))
-        coords = _nominatim_coords(r) if r else None
+        coords = _nominatim_coords(r, country_code) if r else None
         if coords:
             return Location(*coords, "nominatim", r.get("display_name", q))
     return None

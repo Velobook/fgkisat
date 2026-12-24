@@ -55,6 +55,48 @@ CREATE TABLE IF NOT EXISTS sync_runs (
     without_coordinates INTEGER,           -- visible competitions without a known location
     error         TEXT
 );
+
+CREATE TABLE IF NOT EXISTS country_sync_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    country_code TEXT NOT NULL CHECK (country_code IN ('FI', 'EE', 'LV', 'LT', 'FR')),
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    status TEXT NOT NULL CHECK (status IN ('running', 'ok', 'error')),
+    requests_made INTEGER NOT NULL DEFAULT 0,
+    competitions INTEGER,
+    without_coordinates INTEGER,
+    error TEXT,
+    UNIQUE (country_code, id)
+);
+CREATE INDEX IF NOT EXISTS idx_country_sync_runs_country ON country_sync_runs(country_code, id DESC);
+
+CREATE TABLE IF NOT EXISTS country_competitions (
+    country_code TEXT NOT NULL CHECK (country_code IN ('FI', 'EE', 'LV', 'LT', 'FR')),
+    id INTEGER NOT NULL,
+    parent_id INTEGER,
+    name TEXT NOT NULL,
+    parent_name TEXT,
+    date_start TEXT NOT NULL,
+    date_end TEXT,
+    start_time TEXT,
+    course_id INTEGER,
+    course_name TEXT,
+    lat REAL,
+    lng REAL,
+    location_source TEXT,
+    location_note TEXT,
+    comment TEXT,
+    reg_start TEXT,
+    reg_end TEXT,
+    registered_players INTEGER,
+    pdga_tier TEXT,
+    hidden_reason TEXT,
+    seen_run INTEGER,
+    warnings_json TEXT,
+    PRIMARY KEY (country_code, id),
+    FOREIGN KEY (country_code, seen_run) REFERENCES country_sync_runs(country_code, id)
+);
+CREATE INDEX IF NOT EXISTS idx_country_competitions_date ON country_competitions(country_code, date_start);
 """
 
 

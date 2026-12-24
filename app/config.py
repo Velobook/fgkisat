@@ -36,9 +36,11 @@ class Settings(BaseSettings):
     # Minimum seconds between requests to the same host (1 req/s max).
     min_request_interval_s: float = Field(default=1.1, ge=1.0)
 
-    # Metrix allows one competitions request every few hours. Both limits are floors: smaller
-    # values are raised to them.
+    # The legacy single-country export still uses this interval.
     sync_interval_hours: float = Field(default=3.0)
+    # Intervals for the local multi-country batch scheduler.
+    batch_interval_hours: float = Field(default=3.0, gt=0, allow_inf_nan=False)
+    batch_country_interval_s: float = Field(default=300.0, gt=0, allow_inf_nan=False)
     # The local version's own scheduler. Set AUTO_SYNC=false when the same Integration code
     # also feeds the published site, so the two do not both fetch; "Päivitä" still works.
     auto_sync: bool = True
@@ -47,7 +49,7 @@ class Settings(BaseSettings):
     # has comments, and its database is kept in the Actions cache, which other workflows of
     # a public repository can read.
     store_comments: bool = True
-    manual_refresh_cooldown_s: int = 3600  # "Päivitä" in the local version, counted from the last run
+    manual_refresh_cooldown_s: int = 3600  # retained for legacy clients and sync
     # One request covers at most 365 days, including the week the sync looks back.
     window_months: int = Field(default=6, ge=1, le=11)
 

@@ -7,6 +7,7 @@ Metrix and never sees the Integration code, and that the public look names the s
 credits Metrix.
 """
 
+import json
 import re
 import shutil
 import struct
@@ -99,7 +100,7 @@ def test_removed_features_are_gone_from_the_page():
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is not installed")
 @pytest.mark.parametrize(
-    "name", ["app.js", "core.js", "venues.js", "panel-nav.js", "date-presets.js", "store.js", "theme-init.js", "config.js"]
+    "name", ["app.js", "core.js", "venues.js", "panel-nav.js", "date-presets.js", "store.js", "theme-init.js", "config.js", "i18n.js"]
 )
 def test_scripts_parse(name):
     proc = subprocess.run(["node", "--check", str(STATIC / name)], capture_output=True, text=True, timeout=60)
@@ -108,7 +109,7 @@ def test_scripts_parse(name):
 
 def test_the_modules_the_script_uses_load_before_it():
     scripts = re.findall(r'<script src="([^"]+)"', HTML)
-    for module in ("core.js", "venues.js", "panel-nav.js", "date-presets.js", "store.js"):
+    for module in ("core.js", "venues.js", "panel-nav.js", "date-presets.js", "store.js", "i18n.js"):
         assert module in scripts, module
         assert scripts.index(module) < scripts.index("app.js"), module
 
@@ -128,8 +129,9 @@ def test_the_modules_load_after_the_modules_they_use():
 @pytest.mark.parametrize("path", OWN_FILES, ids=lambda p: str(p.relative_to(STATIC)))
 def test_site_files_never_call_the_metrix_api(path):
     text = path.read_text(encoding="utf-8", errors="replace")
-    for needle in ("api.php", "code=", "METRIX_INTEGRATION_CODE", "integration_code"):
+    for needle in ("api.php", "METRIX_INTEGRATION_CODE", "integration_code"):
         assert needle not in text, needle
+    assert not re.search(r"(?<![A-Za-z0-9_])code=", text)
 
 
 def test_content_security_policy_keeps_the_browser_away_from_metrix():
@@ -181,8 +183,36 @@ def test_the_map_credits_disc_golf_metrix_in_both_versions():
 
 
 def meta(attr, key):
-    m = re.search(rf'<meta {attr}="{re.escape(key)}" content="([^"]*)">', HTML)
+    m = re.search(rf'<meta {attr}="{re.escape(key)}"[^>]*content="([^"]*)">', HTML)
     return m.group(1) if m else None
+
+
+def test_translation_files_have_the_same_key_paths():
+    base_dir = STATIC / "i18n"
+
+    def paths(value, prefix=""):
+        out = set()
+        for key, child in value.items():
+            name = f"{prefix}.{key}" if prefix else key
+            if isinstance(child, dict):
+                out |= paths(child, name)
+            else:
+                out.add(name)
+        return out
+
+    dictionaries = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in base_dir.glob("*.json")}
+    assert set(dictionaries) == {"fi", "en", "fr", "et", "lv", "lt"}
+    reference = paths(dictionaries["fi"])
+    for language, dictionary in dictionaries.items():
+        assert paths(dictionary) == reference, language
+
+
+def test_i18n_loader_is_loaded_before_application_and_uses_only_local_files():
+    scripts = re.findall(r'<script src="([^"]+)"', HTML)
+    assert scripts.index("i18n.js") < scripts.index("app.js")
+    i18n = (STATIC / "i18n.js").read_text(encoding="utf-8")
+    assert "i18n/" in i18n
+    assert "discgolfmetrix" not in i18n
 
 
 def test_a_shared_link_gets_a_title_a_description_and_a_language():

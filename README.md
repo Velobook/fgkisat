@@ -21,6 +21,18 @@ Samasta koodista on kaksi versiota:
 | Etäisyys | linnuntie | ajomatka (OSRM), varalla linnuntie |
 | Oma sijainti | vain selaimen `localStorage`ssa | tiedostossa `data/settings.json` |
 
+Paikallisessa versiossa valitaan kerrallaan yksi maa (FI, EE, LV, LT tai FR). Haku tallentaa
+maat erikseen ja kartta keskitetään valittuun maahan. Koordinaattien tarkistusalueet ovat karkeita,
+eivät maiden tarkkoja rajoja. Vanhat kilpailut säilyvät erillisessä taulussa eikä niitä osoiteta
+maalle automaattisesti. Ne näkyvät valintana "Vanha aineisto (maa ei tiedossa)". Jos yhtään
+maakohtaista hakua ei ole onnistunut, vanha aineisto avautuu aluksi automaattisesti; maan valinta
+näyttää aina vain kyseisen maan uudet tiedot. API:n `competitions`, `status`, `route` ja `geocode`
+hyväksyvät `country_code`-parametrin; ilman sitä vanhat API-lukijat käyttävät edelleen vanhaa aineistoa.
+
+GitHub Pages -vientikomento käyttää yhä vanhaa yhden maan hakua ja version 3 muotoa; maavalinta ei
+ole siinä vielä käytössä. Version 4 maakohtaisen viennin muodostus ja selaimen lukija ovat valmiina,
+mutta julkaisutyönkulkua ei ole vielä liitetty niihin.
+
 ## Rakenne
 
 | Polku | Rooli |
@@ -180,7 +192,9 @@ koneen toinen palvelin (eri portti).
 |---|---|---|
 | `METRIX_INTEGRATION_CODE` | kyllä | Henkilökohtainen koodi Metrixin tilin asetuksista. Ks. [Integration code](#integration-code). Ilman sitä automaattinen päivitys ei käynnisty (lokissa varoitus). |
 | `HTTP_USER_AGENT` | suositeltava | User-Agent Metrixille ja Nominatimille. Nominatim edellyttää sovellusta yksilöivää arvoa. |
-| `SYNC_INTERVAL_HOURS` | ei | Automaattisen päivityksen väli tunteina (oletus ja vähimmäisarvo 3). |
+| `SYNC_INTERVAL_HOURS` | ei | Vanhan yhden maan viennin hakuväli tunteina (oletus ja vähimmäisarvo 3). |
+| `BATCH_INTERVAL_HOURS` | ei | Paikallisen maakohtaisen erän aloitusten vähimmäisväli tunteina (oletus 6). |
+| `BATCH_COUNTRY_INTERVAL_S` | ei | Paikallisen erän maahakujen aloitusten vähimmäisväli sekunteina (oletus 600). |
 | `WINDOW_MONTHS` | ei | Kuinka monta kuukautta eteenpäin kisat haetaan (oletus 6, enintään 11). |
 | `DRIVING_ENABLED` | ei | `false` poistaa ajomatkat käytöstä, jolloin omaa sijaintia ei lähetetä reitityspalveluun (oletus `true`). |
 | `OSRM_BASE_URL` | ei | Reitityspalvelimen osoite (oletus julkinen `https://router.project-osrm.org`). |
@@ -346,10 +360,14 @@ korvataan. Päivämäärät, ilmoittautumisajat ja sarjarakenne säilyvät, kosk
 Metrix antoi luvan 1.12.2026 näillä ehdoilla, ja sivu noudattaa niitä:
 
 - Rajapintaa saa käyttää; Metrixin julkisia sivuja ei lueta skripteillä.
-- Yksi kutsu muutaman tunnin välein. Automaattinen haku tehdään enintään kolmen tunnin välein ja käsin
-  enintään kerran tunnissa. Raja tarkistetaan haun yhteydessä (`run_sync`) tietokantaan tallennetusta
-  edellisestä pyynnöstä, epäonnistuneet mukaan lukien. Siksi työnkulun ajaminen käsin tai uudelleen, tai
-  `app.export`in toistuva ajo, ei lisää pyyntöjä: liian pian ajettu haku kokoaa sivun tallennetusta datasta.
+- Paikallisen palvelimen erä hakee maat FI, EE, LV, LT ja FR järjestyksessä. Oletusarvo on vähintään
+  10 minuuttia maahakujen ja 6 tuntia erien aloitusten välillä; myös epäonnistumiset lasketaan.
+  Päivitä-painike käsittelee seuraavan vuorossa olevan maan samojen aikarajojen mukaan, ei ohita jonoa.
+  Keskeytynyt varaus jää turvallisuussyistä käyntiin: varmista ensin, ettei mikään työntekijä ole enää
+  aktiivinen, ennen kuin merkitset varauksen `finish_country`-funktiolla epäonnistuneeksi.
+  GitHub Pages käyttää toistaiseksi vanhaa kolmen tunnin yhden maan aikataulua. Sen välimuisti ja
+  paikallinen tietokanta ovat erillisiä eivätkä koordinoi pyyntöjä: älä aja molempia samanaikaisesti
+  samalla tunnuksella. Älä aja myöskään vanhaa `app.export`-hakua paikallisen palvelimen kanssa samalla kannalla.
 - Integration code pysyy palvelimella (GitHubin salaisuutena tai tiedostossa `.env`) eikä päädy sivun koodiin.
 - Sivu on ei-kaupallinen, mainitsee Metrixin ja ohjaa ilmoittautumaan Metrixiin.
 

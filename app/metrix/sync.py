@@ -95,8 +95,15 @@ def courses_url(s: Settings) -> str:
 class _Tree:
     """Competitions linked by parent id, limited to rows present in the database."""
 
-    def __init__(self, conn) -> None:
-        self.rows = {r["id"]: r for r in conn.execute("SELECT id, parent_id, date_start, date_end FROM competitions")}
+    def __init__(self, conn, country_code: str | None = None) -> None:
+        if country_code is None:
+            rows = conn.execute("SELECT id, parent_id, date_start, date_end FROM competitions")
+        else:
+            rows = conn.execute(
+                "SELECT id, parent_id, date_start, date_end FROM country_competitions WHERE country_code=?",
+                (country_code,),
+            )
+        self.rows = {r["id"]: r for r in rows}
         self.children: dict[int, list[int]] = defaultdict(list)
         for r in self.rows.values():
             p = r["parent_id"]
@@ -128,15 +135,9 @@ class _Tree:
         return min(days), max(days)
 
 
-def compute_hidden(conn) -> None:
-    """Hide series parents (their events are listed) and the rounds of single events.
-
-    Walks down from the top-level rows. A parent whose subtree spans more than
-    SERIES_MIN_SPAN_DAYS is a series: hidden, and each child is judged in turn.
-    Otherwise it is one event split into rounds: shown, and everything below it hidden.
-    A child whose parent is not in the database is shown as it is.
-    """
-    tree = _Tree(conn)
+def compute_hidden(conn, country_code: str | None = None) -> None:
+    """Hide series parents and rounds, optionally within one country's dataset."""
+    tree = _Tree(conn, country_code)
     hidden: dict[int, str] = {}
     stack, seen = tree.roots(), set()
     while stack:
@@ -154,19 +155,26 @@ def compute_hidden(conn) -> None:
         else:
             for c in tree.subtree(cid)[1:]:
                 hidden[c] = "round_of_parent"
-    conn.execute("UPDATE competitions SET hidden_reason=NULL")
-    conn.executemany("UPDATE competitions SET hidden_reason=? WHERE id=?", [(v, k) for k, v in hidden.items()])
+    if country_code is None:
+        conn.execute("UPDATE competitions SET hidden_reason=NULL")
+        conn.executemany("UPDATE competitions SET hidden_reason=? WHERE id=?", [(v, k) for k, v in hidden.items()])
+    else:
+        conn.execute("UPDATE country_competitions SET hidden_reason=NULL WHERE country_code=?", (country_code,))
+        conn.executemany(
+            "UPDATE country_competitions SET hidden_reason=? WHERE id=? AND country_code=?",
+            [(v, k, country_code) for k, v in hidden.items()],
+        )
 
 
-def drop_finished(conn, today: date) -> int:
-    """Delete competitions that ended before today.
-
-    A row stays while anything below it is still to come, so an ongoing event keeps its
-    parent (and its remaining rounds stay recognisable as rounds).
-    """
-    tree = _Tree(conn)
-    gone = [(cid,) for cid in tree.rows if tree.span(cid)[1] < today]
-    conn.executemany("DELETE FROM competitions WHERE id=?", gone)
+def drop_finished(conn, today: date, country_code: str | None = None) -> int:
+    """Delete ended competitions, retaining parents with unfinished descendants."""
+    tree = _Tree(conn, country_code)
+    gone = [cid for cid in tree.rows if tree.span(cid)[1] < today]
+    if country_code is None:
+        conn.executemany("DELETE FROM competitions WHERE id=?", [(cid,) for cid in gone])
+    else:
+        conn.executemany("DELETE FROM country_competitions WHERE country_code=? AND id=?",
+                         [(country_code, cid) for cid in gone])
     return len(gone)
 
 
@@ -231,7 +239,7 @@ def _check_count(conn, comps: list[ApiCompetition], today: date, last_day: date)
 # ------------------------------------------------------------------ locations
 
 
-def resolve_locations(client: CachingClient, settings: Settings) -> int:
+def resolve_locations(client: CachingClient, settings: Settings, country_scoped: bool = False) -> int:
     """Fill lat/lng for competitions without a location. Returns how many were placed.
 
     Rows keep a location until their course changes. Rows still without one are tried
@@ -240,10 +248,34 @@ def resolve_locations(client: CachingClient, settings: Settings) -> int:
     coordinates and the city the query needs, and its answer would be kept.
     """
     with session(settings.db_path) as conn:
-        rows = conn.execute("SELECT id, course_id, course_name FROM competitions WHERE lat IS NULL").fetchall()
+        if country_scoped:
+            rows = conn.execute(
+                "SELECT id, course_id, course_name FROM country_competitions WHERE country_code=? AND lat IS NULL",
+                (settings.country_code,),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT id, course_id, course_name FROM competitions WHERE lat IS NULL").fetchall()
+    updates = location_updates(client, settings, rows)
+    with session(settings.db_path) as conn:
+        if country_scoped:
+            conn.executemany(
+                "UPDATE country_competitions SET lat=?, lng=?, location_source=?, location_note=? "
+                "WHERE id=? AND country_code=? AND lat IS NULL",
+                [(*update, settings.country_code) for update in updates],
+            )
+        else:
+            conn.executemany(
+                "UPDATE competitions SET lat=?, lng=?, location_source=?, location_note=? WHERE id=? AND lat IS NULL",
+                updates,
+            )
+    return len(updates)
+
+
+def location_updates(client: CachingClient, settings: Settings, rows) -> list[tuple]:
+    """Resolve prospective rows without modifying the database."""
     todo = [r for r in rows if r["course_id"] is not None or norm(r["course_name"]) not in IGNORED_VENUES]
     if not todo:
-        return 0
+        return []
     try:
         resp = client.get(
             courses_url(settings), COURSES_MAX_AGE_S, retry_after_s=COURSES_MAX_AGE_S, validate=CourseRegistry.from_json
@@ -251,7 +283,7 @@ def resolve_locations(client: CachingClient, settings: Settings) -> int:
         registry = CourseRegistry.from_json(resp.text)
     except (FetchError, ValueError) as e:
         log.warning("Course registry unavailable, no locations this run: %s", e)
-        return 0
+        return []
 
     # The first failed Nominatim request stops the lookups for this run: during an outage
     # each further query would wait for its own timeout, or press on after a refusal, and a
@@ -276,16 +308,14 @@ def resolve_locations(client: CachingClient, settings: Settings) -> int:
     for r in todo:
         key = (r["course_id"], r["course_name"] or "")
         if key not in found:
-            found[key] = resolve(r["course_name"] or "", registry, nominatim, course_id=r["course_id"])
+            found[key] = resolve(
+                r["course_name"] or "", registry, nominatim,
+                course_id=r["course_id"], country_code=settings.country_code,
+            )
         loc = found[key]
         if loc is not None:
             updates.append((loc.lat, loc.lng, loc.source, loc.note, r["id"]))
-    with session(settings.db_path) as conn:
-        conn.executemany(
-            "UPDATE competitions SET lat=?, lng=?, location_source=?, location_note=? WHERE id=? AND lat IS NULL",
-            updates,
-        )
-    return len(updates)
+    return updates
 
 
 # ------------------------------------------------------------------ run

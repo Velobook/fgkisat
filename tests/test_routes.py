@@ -35,14 +35,13 @@ def server(tmp_path, monkeypatch):
     calls = []
     started = threading.Event()
 
-    def fake_sync(settings, **kw):
-        calls.append((settings, kw))
+    def fake_sync(settings, country, now, client):
+        calls.append((settings, country))
         started.set()
-        return {"status": "ok"}
+        return {"status": "ok", "country": country}
 
     monkeypatch.setattr(routes, "get_settings", lambda: s)
-    monkeypatch.setattr(routes, "run_sync", fake_sync)
-    monkeypatch.setattr(routes, "_last_manual_refresh", None)
+    monkeypatch.setattr("app.metrix.batch_runner.sync_country", fake_sync)
     return TestClient(app, base_url="http://127.0.0.1:8765"), s, calls, started
 
 
@@ -64,6 +63,41 @@ def test_competitions(server):
     assert set(item) == set(CompetitionView.__dataclass_fields__)
     assert (item["pdga_tier"], item["registration_status"]) == ("C", "open")
     assert data["excluded_unknown"] == {"registration": 0, "duration": 0, "distance": 0}
+    status = client.get("/api/status?country_code=FI").json()
+    assert status["legacy_available"] is True and status["country_available"] is False
+    assert client.get("/api/competitions?country_code=FI").json()["items"] == []
+
+
+def test_country_endpoints_isolate_colliding_ids(server, monkeypatch):
+    client, s, *_ = server
+    conn = connect(s.db_path)
+    conn.executemany(
+        "INSERT INTO country_competitions (country_code, id, name, date_start, lat, lng) VALUES (?, 1, ?, '2099-06-01', ?, ?)",
+        [("FI", "Finland", 60.2, 24.9), ("FR", "France", 48.8, 2.3)],
+    )
+    conn.execute(
+        "INSERT INTO country_sync_runs (country_code, started_at, finished_at, status) VALUES ('FR', ?, ?, 'ok')",
+        ("2026-01-01T00:00:00+00:00", "2026-01-01T00:01:00+00:00"),
+    )
+    conn.commit()
+    conn.close()
+    assert [r["name"] for r in client.get("/api/competitions?country_code=FI").json()["items"]] == ["Finland"]
+    assert [r["name"] for r in client.get("/api/competitions?country_code=FR").json()["items"]] == ["France"]
+    assert client.get("/api/competitions?country_code=EE").json()["items"] == []
+    assert client.get("/api/competitions?country_code=XX").status_code == 422
+    fr_status = client.get("/api/status?country_code=FR").json()
+    assert fr_status["last_success_at"] == "2026-01-01T00:01:00+00:00"
+    assert fr_status["legacy_available"] is True and fr_status["country_available"] is True
+    assert client.get("/api/status?country_code=FI").json()["last_success_at"] is None
+    seen = []
+    monkeypatch.setattr(geocode, "_search_raw", lambda settings, params, **kwargs: seen.append(params) or [])
+    assert client.get("/api/geocode?q=Paris&language=lv&country_code=FR").status_code == 200
+    assert seen[0]["countrycodes"] == "fr" and seen[0]["accept-language"] == "lv"
+    settings_store.set_home(s.settings_file, 60.17, 24.94, "Home")
+    monkeypatch.setattr(routes, "get_settings", lambda: s.model_copy(update={"driving_enabled": True}))
+    monkeypatch.setattr(routes.routing, "get_route", lambda settings, home, dest: {"lat": dest.lat, "lng": dest.lng})
+    assert client.get("/api/route?competition_id=1&country_code=FR").json() == {"lat": 48.8, "lng": 2.3}
+    assert client.get("/api/route?competition_id=1&country_code=EE").status_code == 404
 
 
 def test_address_search_with_an_unusable_answer_fails_cleanly(server, monkeypatch):
@@ -79,6 +113,17 @@ def test_address_search_with_an_unusable_answer_fails_cleanly(server, monkeypatc
         nominatim.close()
     assert r.status_code == 502
     assert not [p for p in s.cache_dir.rglob("*") if p.is_file()]  # nothing kept to be read again
+
+
+@pytest.mark.parametrize("language", ["lv", "lt"])
+def test_address_search_passes_baltic_language_to_nominatim(server, monkeypatch, language):
+    client, s, *_ = server
+    seen = []
+    monkeypatch.setattr(geocode, "_search_raw", lambda settings, params, **kwargs: seen.append(params) or [])
+    response = client.get("/api/geocode", params={"q": "Riga", "language": language})
+    assert response.status_code == 200
+    assert seen[0]["accept-language"] == language
+    assert seen[0]["countrycodes"] == s.country_code.lower()
 
 
 def test_impossible_coordinates_do_not_break_the_list(server):
@@ -111,22 +156,40 @@ def test_removed_routes_are_gone(server):
     assert client.put("/api/profile", json={"metrix_rating": 900}).status_code in (404, 405)
 
 
-def test_refresh_waits_an_hour_after_the_last_run(server):
+def test_refresh_waits_after_the_last_legacy_run(server):
     client, s, calls, _ = server
     add_run(s, datetime.now(UTC) - timedelta(minutes=20))
     r = client.post("/api/refresh").json()
     assert r["started"] is False and r["reason"] == "cooldown"
-    assert 39 * 60 <= r["retry_after_s"] <= 40 * 60
+    assert 339 * 60 <= r["retry_after_s"] <= 340 * 60
     assert calls == []
 
 
-def test_refresh_starts_a_sync_when_the_last_run_is_old(server):
+def test_refresh_runs_next_country_and_respects_batch_spacing(server):
     client, s, calls, started = server
-    add_run(s, datetime.now(UTC) - timedelta(hours=4))
-    assert client.post("/api/refresh").json() == {"started": True}
+    add_run(s, datetime.now(UTC) - timedelta(hours=7))
+    assert client.post("/api/refresh").json() == {"started": True, "country": "FI"}
     assert started.wait(5) and len(calls) == 1
-    # A second click right after is refused, even before the run is in the database.
-    assert client.post("/api/refresh").json()["reason"] == "cooldown"
+    result = client.post("/api/refresh").json()
+    assert result["reason"] == "cooldown" and 599 <= result["retry_after_s"] <= 600
+
+
+def test_running_claim_is_visible_and_blocks_manual_refresh(server):
+    from app.metrix.batch import claim_country, init_batch_tables
+
+    client, s, calls, _ = server
+    init_batch_tables(s.db_path)
+    assert claim_country(s.db_path, datetime.now(UTC)).country == "FI"
+    assert client.get("/api/status?country_code=FR").json()["batch_pending_country"] == "FI"
+    assert client.post("/api/refresh").json() == {"started": False, "reason": "already_running"}
+    assert calls == []
+
+
+def test_refresh_surfaces_sync_errors(server, monkeypatch):
+    client, _, _, _ = server
+    monkeypatch.setattr(routes, "run_due_country", lambda settings: {"status": "error", "error": "failed"})
+    response = client.post("/api/refresh")
+    assert response.status_code == 502 and response.json()["detail"] == "failed"
 
 
 def test_short_fetch_intervals_are_raised(tmp_path):
@@ -153,7 +216,7 @@ def test_writes_from_other_pages_are_refused(server):
     client, s, calls, _ = server
     r = client.post("/api/refresh", headers={"origin": "https://evil.example"})
     assert r.status_code == 403 and calls == []
-    assert client.post("/api/refresh", headers={"origin": "http://127.0.0.1:8765"}).json() == {"started": True}
+    assert client.post("/api/refresh", headers={"origin": "http://127.0.0.1:8765"}).json() == {"started": True, "country": "FI"}
 
 
 @pytest.mark.parametrize("origin", [

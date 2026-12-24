@@ -12,10 +12,10 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
 from typing import Literal
 
+from app.geo.countries import COUNTRY_BOUNDS, in_country_bounds
 from app.geo.distance import DistanceProvider, HaversineProvider, Point, haversine_km, valid_coordinates
 
-# Rough bounding box of Finland incl. Åland; used only to flag suspicious coordinates.
-FINLAND_BBOX = (59.3, 70.2, 19.0, 31.7)  # lat_min, lat_max, lng_min, lng_max
+FINLAND_BBOX = COUNTRY_BOUNDS["FI"][0]
 
 # "unknown": Metrix has no registration period for the competition, or the status cannot be
 # told right now because a bound is known only roughly (e.g. a day without a time).
@@ -112,6 +112,7 @@ def build_view(
     home: Point | None,
     provider: DistanceProvider | None = None,
     base_url: str = "https://discgolfmetrix.com",
+    country_code: str = "FI",
 ) -> CompetitionView:
     provider = provider or HaversineProvider()
     dist = straight = drive_min = kind = None
@@ -129,9 +130,7 @@ def build_view(
             dist, kind, drive_min = straight, "straight_line", None
 
     lat, lng = row.get("lat"), row.get("lng")
-    suspicious = lat is not None and lng is not None and not (
-        FINLAND_BBOX[0] <= lat <= FINLAND_BBOX[1] and FINLAND_BBOX[2] <= lng <= FINLAND_BBOX[3]
-    )
+    suspicious = lat is not None and lng is not None and not in_country_bounds(country_code, lat, lng)
     return CompetitionView(
         id=row["id"],
         name=row["name"],

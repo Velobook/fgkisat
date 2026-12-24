@@ -4,9 +4,9 @@
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const fmtDate = (iso) => (iso ? new Date(iso + "T00:00:00").toLocaleDateString("fi-FI") : "");
+const fmtDate = (iso) => I18n.formatDate(iso ? iso + "T00:00:00" : null, { year: "numeric", month: "numeric", day: "numeric" });
 const fmtDateTime = (iso) =>
-  iso ? new Date(iso).toLocaleString("fi-FI", { dateStyle: "short", timeStyle: "short" }) : "";
+  iso ? I18n.formatDate(new Date(iso), { dateStyle: "short", timeStyle: "short" }) : "";
 const debounce = (fn, ms) => {
   let t;
   return (...a) => {
@@ -24,14 +24,25 @@ async function api(path, opts = {}) {
 }
 
 const MAX_KM_NO_LIMIT = 800;
+const COUNTRY_VIEWS = {
+  FI: [[64.5, 26], 5], EE: [[58.7, 25.3], 7], LV: [[56.9, 24.7], 7],
+  LT: [[55.3, 23.8], 7], FR: [[46.6, 2.4], 5],
+};
+const COUNTRY_KEY = "fgkisat.country";
+function initialCountry() {
+  let value;
+  try { value = localStorage.getItem(COUNTRY_KEY); } catch { /* storage unavailable */ }
+  return Object.hasOwn(COUNTRY_VIEWS, value) ? value :
+    Object.hasOwn(COUNTRY_VIEWS, window.APP_CONFIG?.countryCode) ? window.APP_CONFIG.countryCode : "FI";
+}
 // "unknown" covers two cases: Metrix has no registration period for the competition (this
 // label), or a bound is known only roughly and the status cannot be told now (regLabel).
-const REG_LABEL = {
-  open: "Auki",
-  not_yet_open: "Ei vielä auki",
-  closed: "Sulkeutunut",
-  unknown: "Ei ilmoittautumisaikaa",
-};
+const regStatusLabel = (status) => ({
+  open: I18n.t("registration.open"),
+  not_yet_open: I18n.t("registration.notYet"),
+  closed: I18n.t("registration.closed"),
+  unknown: I18n.t("registration.unknown"),
+}[status] || I18n.t("registration.notKnown"));
 const REG_CLASS = { open: "st-open", not_yet_open: "st-soon", closed: "st-closed", unknown: "st-none" };
 
 // ---------------------------------------------------------------- state
@@ -49,19 +60,22 @@ const state = {
   fitNext: false,
   data: null,
   distanceKind: "straight_line",
+  country: initialCountry(),
+  countrySupported: !STATIC_SITE,
 };
+const usesCountry = () => state.countrySupported && state.country !== "legacy";
 
 const fmtDuration = (min) => (min == null ? "" : min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")} min`);
 function distanceText(c) {
-  if (c.distance_km == null) return c.lat == null ? "sijainti tuntematon" : "aseta oma sijainti";
+  if (c.distance_km == null) return c.lat == null ? I18n.t("distance.locationUnknown") : I18n.t("distance.setHome");
   if (c.distance_kind === "driving")
-    return `${c.distance_km} km ajaen · noin ${fmtDuration(c.drive_minutes)} (linnuntietä ${c.straight_km} km)`;
-  return `${c.distance_km} km linnuntietä`;
+    return I18n.t("distance.driving", { km: c.distance_km, duration: fmtDuration(c.drive_minutes), straight: c.straight_km });
+  return I18n.t("distance.straight", { km: c.distance_km });
 }
-const UNNAMED = "Nimetön kilpailu";
+const unnamedCompetition = () => I18n.t("common.unnamedCompetition");
 // Series events are named "Series → Event": mark the parts so a theme can stack them.
 function nameHtml(c) {
-  if (!c.name) return esc(UNNAMED);
+  if (!c.name) return esc(unnamedCompetition());
   const i = c.name.indexOf(" → ");
   if (!c.parent_name || i < 0) return esc(c.name);
   return `<span class="li-series">${esc(c.name.slice(0, i))}</span><span class="li-arrow"> → </span>${esc(c.name.slice(i + 3))}`;
@@ -77,13 +91,13 @@ const distanceShort = (c) =>
 const fold = (t) => String(t ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
 // ---------------------------------------------------------------- map
-const map = L.map("map", { zoomControl: true }).setView([64.5, 26], 5);
+const map = L.map("map", { zoomControl: true }).setView(...COUNTRY_VIEWS[state.country]);
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
   maxZoom: 18,
   attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
 }).addTo(map);
 // Metrix lets the site use its data on condition that the site credits Metrix.
-map.attributionControl.addAttribution('Kilpailut &copy; <a href="https://discgolfmetrix.com" target="_blank" rel="noopener">Disc Golf Metrix</a>');
+map.attributionControl.addAttribution(`${I18n.t("tabs.competitions")} &copy; <a href="https://discgolfmetrix.com" target="_blank" rel="noopener">Disc Golf Metrix</a>`);
 const markerLayer = L.layerGroup().addTo(map);
 let homeMarker = null;
 
@@ -95,13 +109,13 @@ function renderHome() {
   const label = $("#home-label");
   if (state.home) {
     homeMarker = L.marker([state.home.lat, state.home.lng], {
-      title: "Oma sijainti",
+      title: I18n.t("map.home"),
       icon: L.divIcon({ className: "home-icon", html: "⌂", iconSize: [28, 28], iconAnchor: [14, 14] }),
     }).addTo(map);
     label.textContent = state.home.label || `${state.home.lat.toFixed(4)}, ${state.home.lng.toFixed(4)}`;
     label.classList.remove("muted");
   } else {
-    label.textContent = "Sijaintia ei ole asetettu";
+    label.textContent = I18n.t("filters.homeUnset");
     label.classList.add("muted");
   }
   $("#f-max-km").disabled = !state.home;
@@ -127,7 +141,7 @@ map.on("click", (e) => {
     return;
   }
   setPicking(false);
-  setHome(+e.latlng.lat.toFixed(6), +e.latlng.lng.toFixed(6), "Kartalta valittu sijainti");
+  setHome(+e.latlng.lat.toFixed(6), +e.latlng.lng.toFixed(6), I18n.t("map.pickedFromMap"));
 });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
@@ -138,6 +152,7 @@ document.addEventListener("keydown", (e) => {
 // ---------------------------------------------------------------- filters
 function readFilters() {
   const p = new URLSearchParams();
+  if (usesCountry()) p.set("country_code", state.country);
   const from = $("#f-date-from").value;
   const to = $("#f-date-to").value;
   if (from) p.set("date_from", from);
@@ -157,10 +172,10 @@ function readFilters() {
 function updateKmLabel() {
   const km = +$("#f-max-km").value;
   $("#max-km-label").textContent = !state.home
-    ? "Aseta ensin oma sijainti"
+    ? I18n.t("filters.homeSetFirst")
     : km >= MAX_KM_NO_LIMIT
-      ? "Ei rajausta"
-      : `Enintään ${km} km (${state.distanceKind === "driving" ? "ajomatka" : "linnuntietä"})`;
+      ? I18n.t("filters.noLimit")
+      : I18n.t("filters.atMost", { km, kind: I18n.t(state.distanceKind === "driving" ? "filters.driving" : "filters.straight") });
 }
 
 function resetFilters() {
@@ -192,12 +207,15 @@ $("#geocode-form").addEventListener("submit", async (e) => {
   const q = $("#geocode-q").value.trim();
   const ul = $("#geocode-results");
   if (q.length < 2) return;
-  ul.innerHTML = '<li class="muted">Haetaan…</li>';
+  const country = state.country;
+  ul.innerHTML = `<li class="muted">${I18n.t("searchUi.searching")}</li>`;
   try {
-    const res = await api("/api/geocode?q=" + encodeURIComponent(q));
+    const res = await api("/api/geocode?q=" + encodeURIComponent(q) + "&language=" + encodeURIComponent(I18n.current) +
+      (usesCountry() ? "&country_code=" + country : ""));
+    if (country !== state.country) return;
     ul.innerHTML = res.length
       ? res.map((r, i) => `<li><button type="button" data-i="${i}" class="link">${esc(r.label)}</button></li>`).join("")
-      : '<li class="muted">Ei tuloksia</li>';
+      : `<li class="muted">${I18n.t("searchUi.noResults")}</li>`;
     ul.onclick = (ev) => {
       const i = ev.target.dataset.i;
       if (i === undefined) return;
@@ -207,7 +225,7 @@ $("#geocode-form").addEventListener("submit", async (e) => {
       map.setView([r.lat, r.lng], 9);
     };
   } catch {
-    ul.innerHTML = '<li class="error">Haku epäonnistui</li>';
+    if (country === state.country) ul.innerHTML = `<li class="error">${I18n.t("searchUi.failed")}</li>`;
   }
 });
 $("#pick-home-btn").addEventListener("click", () => setPicking(!state.picking));
@@ -215,16 +233,16 @@ $("#pick-home-btn").addEventListener("click", () => setPicking(!state.picking));
 $("#locate-btn").hidden = !navigator.geolocation;
 $("#locate-btn").addEventListener("click", () => {
   const note = $("#geocode-results");
-  note.innerHTML = '<li class="muted">Paikannetaan…</li>';
+  note.innerHTML = `<li class="muted">${I18n.t("searchUi.locating")}</li>`;
   navigator.geolocation.getCurrentPosition(
     (pos) => {
       note.innerHTML = "";
       const { latitude, longitude } = pos.coords;
-      setHome(latitude, longitude, "Nykyinen sijainti");
+      setHome(latitude, longitude, I18n.t("map.currentLocation"));
       map.setView([latitude, longitude], 9);
     },
     (err) => {
-      note.innerHTML = `<li class="error">${err.code === err.PERMISSION_DENIED ? "Paikannus estettiin selaimessa" : "Paikannus epäonnistui"}</li>`;
+      note.innerHTML = `<li class="error">${I18n.t(err.code === err.PERMISSION_DENIED ? "searchUi.denied" : "searchUi.locationFailed")}</li>`;
     },
     { enableHighAccuracy: false, timeout: 15000, maximumAge: 600000 }
   );
@@ -239,14 +257,15 @@ $("#clear-home-btn").addEventListener("click", async () => {
 // ---------------------------------------------------------------- rendering
 function dateText(c) {
   if (c.date_end && c.date_end !== c.date_start) return `${fmtDate(c.date_start)} – ${fmtDate(c.date_end)}`;
-  return `${fmtDate(c.date_start)}${c.start_time && c.start_time !== "00:00" ? " klo " + c.start_time : ""}`;
+  const at = { en: "at", fr: "à", et: "kell", lv: "plkst.", lt: "val.", fi: "klo" }[I18n.current];
+  return `${fmtDate(c.date_start)}${c.start_time && c.start_time !== "00:00" ? " " + at + " " + c.start_time : ""}`;
 }
 
 // "Ei ilmoittautumisaikaa" only when Metrix has no registration period at all. When it has
 // one but a bound is known only roughly (a day without a time), the status is not known.
 function regLabel(c) {
-  if (c.registration_status === "unknown" && (c.reg_start || c.reg_end)) return "Ei tiedossa";
-  return REG_LABEL[c.registration_status] ?? "Ei tiedossa";
+  if (c.registration_status === "unknown" && (c.reg_start || c.reg_end)) return I18n.t("registration.notKnown");
+  return regStatusLabel(c.registration_status);
 }
 
 // A registration bound for display: date and time when exact, only the day when Metrix gave
@@ -265,7 +284,7 @@ function regWhen(c) {
     st === "not_yet_open" ? "start" : st === "open" ? "end" : st === "unknown" ? Core.undecidedBound(c, new Date()) : null;
   const bound = which === "start" ? c.reg_start : which === "end" ? c.reg_end : null;
   const when = bound ? fmtBound(bound) : "";
-  return when ? `${which === "start" ? "avautuu" : "sulkeutuu"} ${when}` : "";
+  return when ? `${I18n.t(which === "start" ? "registration.opens" : "registration.closes")} ${when}` : "";
 }
 
 function regText(c) {
@@ -278,16 +297,16 @@ function regText(c) {
 function playersText(c) {
   const n = c.registered_players;
   if (n == null || (n === 0 && !c.reg_start && !c.reg_end)) return "";
-  return n === 1 ? "1 ilmoittautunut" : `${n} ilmoittautunutta`;
+  return n === 1 ? I18n.t("competition.playersOne") : I18n.t("competition.playersMany", { count: n });
 }
 
 function locationNote(c) {
   if (c.lat == null)
-    return '<p class="loc-note">📍 Sijainti tuntematon: Metrixissä ei ole rataa eikä paikkaa voitu tunnistaa yksiselitteisesti.</p>';
+    return `<p class="loc-note">📍 ${I18n.t("competition.locationUnknown")}</p>`;
   if (c.location_source === "course_registry")
-    return `<p class="loc-note">📍 Sijainti haettu Metrixin ratarekisteristä radan nimellä (${esc(c.location_note)}).</p>`;
+    return `<p class="loc-note">📍 ${I18n.t("competition.locationRegistry", { location: esc(c.location_note) })}</p>`;
   if (c.location_source === "nominatim")
-    return `<p class="loc-note">📍 Likimääräinen sijainti: haettu paikan nimellä OpenStreetMapista (${esc(c.location_note)}). Tarkista.</p>`;
+    return `<p class="loc-note">📍 ${I18n.t("competition.locationApprox", { location: esc(c.location_note) })}</p>`;
   return "";
 }
 
@@ -295,19 +314,19 @@ function detailsHtml(c) {
   const players = playersText(c);
   return `
       <dl>
-        <dt>Päivä</dt><dd>${esc(dateText(c))}</dd>
-        <dt>Rata</dt><dd>${esc(c.course_name || "ei tiedossa")}</dd>
+        <dt>${I18n.t("competition.date")}</dt><dd>${esc(dateText(c))}</dd>
+        <dt>${I18n.t("competition.course")}</dt><dd>${esc(c.course_name || I18n.t("common.unknown"))}</dd>
         ${c.pdga_tier ? `<dt>PDGA</dt><dd>${esc(c.pdga_tier)}-tier</dd>` : ""}
-        <dt>Ilmoittautuminen</dt><dd><span class="badge ${REG_CLASS[c.registration_status]}">${esc(regText(c))}</span></dd>
-        ${players ? `<dt>Ilmoittautuneet</dt><dd>${esc(players)}</dd>` : ""}
-        <dt>Etäisyys</dt><dd>${esc(distanceText(c))}${
-          c.distance_kind === "driving" ? '<br><button type="button" class="link" data-fit-route>Näytä koko reitti kartalla</button>' : ""
+        <dt>${I18n.t("competition.registration")}</dt><dd><span class="badge ${REG_CLASS[c.registration_status]}">${esc(regText(c))}</span></dd>
+        ${players ? `<dt>${I18n.t("competition.registered")}</dt><dd>${esc(players)}</dd>` : ""}
+        <dt>${I18n.t("competition.distance")}</dt><dd>${esc(distanceText(c))}${
+          c.distance_kind === "driving" ? `<br><button type="button" class="link" data-fit-route>${I18n.t("common.showFullRoute")}</button>` : ""
         }</dd>
-        ${c.parent_name ? `<dt>Sarja</dt><dd>${esc(c.parent_name)}<br><button type="button" class="link" data-series="${esc(c.parent_name)}">Näytä sarjan osakilpailut</button></dd>` : ""}
+        ${c.parent_name ? `<dt>${I18n.t("competition.series")}</dt><dd>${esc(c.parent_name)}<br><button type="button" class="link" data-series="${esc(c.parent_name)}">${I18n.t("competition.showSeriesEvents")}</button></dd>` : ""}
       </dl>
       ${locationNote(c)}
-      ${c.coords_suspicious ? '<p class="warn">⚠ Radan koordinaatit ovat Metrixissä Suomen ulkopuolella – sijainti ja etäisyys ovat todennäköisesti väärin.</p>' : ""}
-      <a class="ext" href="${esc(c.url)}" target="_blank" rel="noopener">Avaa Metrixissä ↗</a>`;
+      ${c.coords_suspicious ? `<p class="warn">⚠ ${I18n.t("countryCoordinateWarning")}</p>` : ""}
+      <a class="ext" href="${esc(c.url)}" target="_blank" rel="noopener">${I18n.t("common.openMetrix")} ↗</a>`;
 }
 
 // Best status wins for the marker colour: open > not yet open > closed > none.
@@ -317,8 +336,8 @@ function groupStatus(items) {
 }
 
 const isDiscTheme = () => document.documentElement.dataset.theme !== "classic";
-const nComps = (n) => (n === 1 ? "1 kilpailu" : `${n} kilpailua`);
-const nCourses = (n) => (n === 1 ? "1 rata" : `${n} rataa`);
+const nComps = (n) => n === 1 ? I18n.t("competition.competitionOne") : I18n.t("competition.competitionMany", { count: n });
+const nCourses = (n) => n === 1 ? I18n.t("competition.courseOne") : I18n.t("competition.courseMany", { count: n });
 
 // ---------------------------------------------------------------- venues, clusters and markers
 const CLUSTER_RADIUS_PX = 48; // venues closer than this on screen share one marker
@@ -328,7 +347,7 @@ const LABEL_MIN_ZOOM = 11; // course names are drawn under the markers from this
 // A venue (the competitions sharing one marker) comes from static/venues.js; its status is
 // the best registration status among them.
 function buildVenues(items) {
-  const venues = Venues.buildVenues(items);
+  const venues = Venues.buildVenues(items, I18n.t("competition.courseUnknown"), I18n.locale);
   for (const v of venues) v.status = groupStatus(v.items);
   return venues;
 }
@@ -425,14 +444,14 @@ function venueMarker(v, zoom) {
 }
 
 function clusterTipHtml(cl) {
-  const vs = [...cl.venues].sort((a, b) => b.items.length - a.items.length || a.name.localeCompare(b.name, "fi"));
+  const vs = [...cl.venues].sort((a, b) => b.items.length - a.items.length || a.name.localeCompare(b.name, I18n.locale));
   const rows = vs
     .slice(0, TIP_MAX_ROWS)
     .map((v) => `<li><span class="dot ${REG_CLASS[v.status]}"></span><span class="tip-name">${esc(v.name)}</span><b>${v.items.length}</b></li>`)
     .join("");
   const more = vs.length > TIP_MAX_ROWS ? `<li class="tip-more">+ ${nCourses(Venues.courseTotal(vs.slice(TIP_MAX_ROWS)))}</li>` : "";
   return `<div class="tip-head">${nCourses(Venues.courseTotal(vs))} · ${nComps(cl.count)}</div><ul class="tip-list">${rows}${more}</ul>
-    <div class="tip-foot">Lähennä klikkaamalla</div>`;
+    <div class="tip-foot">${I18n.t("map.clusterZoom")}</div>`;
 }
 
 function clusterMarker(cl) {
@@ -494,25 +513,23 @@ function render(data) {
     map.fitBounds(L.latLngBounds(inFinland.map((g) => [g.lat, g.lng])), { ...viewPadding(30), maxZoom: state.series ? 11 : 9, animate });
   }
 
-  $("#result-summary").textContent = `Näytetään ${data.count}/${data.visible_total} kilpailua` +
+  $("#result-summary").textContent = I18n.t("results.showing", { count: data.count, total: data.visible_total }) +
     (!data.has_home
-      ? " · Aseta oma sijainti nähdäksesi etäisyydet"
-      : data.distance_kind === "driving"
-        ? " · Järjestys: ajomatka"
-        : " · Järjestys: etäisyys linnuntietä");
+      ? ` · ${I18n.t("results.setHome")}`
+      : ` · ${I18n.t("results.distanceOrder", { kind: I18n.t(data.distance_kind === "driving" ? "results.drivingOrder" : "results.straightOrder") })}`);
   $("#series-chip").hidden = !state.series;
   $("#series-chip-name").textContent = state.series || "";
 
   const u = data.excluded_unknown;
   const notes = [];
-  if (u.registration) notes.push(`${u.registration} kilpailua, joiden ilmoittautumisaika ei ole tiedossa`);
-  if (u.duration) notes.push(`${u.duration} kilpailua, joiden kesto ei ole tiedossa`);
-  if (u.distance) notes.push(`${u.distance} kilpailua ilman koordinaatteja`);
-  let note = notes.length ? "Piilotettu, koska tieto puuttuu: " + notes.join(", ") + ". " : "";
-  if (data.has_home && data.driving_status === "unavailable") note += "Ajomatkoja ei saatu reitityspalvelusta, joten etäisyydet ovat linnuntietä. ";
-  if (data.has_home && data.driving_status === "partial") note += "Osa ajomatkoista puuttuu (reitityspalvelu ei vastannut); niissä näkyy linnuntie. ";
+  if (u.registration) notes.push(`${u.registration} ${I18n.t("results.unknownRegistration")}`);
+  if (u.duration) notes.push(`${u.duration} ${I18n.t("results.unknownDuration")}`);
+  if (u.distance) notes.push(`${u.distance} ${I18n.t("results.unknownDistance")}`);
+  let note = notes.length ? `${I18n.t("results.hiddenUnknown")} ${notes.join(", ")}. ` : "";
+  if (data.has_home && data.driving_status === "unavailable") note += I18n.t("results.routeUnavailable") + " ";
+  if (data.has_home && data.driving_status === "partial") note += I18n.t("results.routePartial") + " ";
   if (data.without_location) {
-    note += `${data.without_location} kilpailua ilman tunnettua sijaintia näkyy vain listassa (📍?).`;
+    note += `${data.without_location} ${I18n.t("results.withoutLocation")}`;
   }
   $("#unknown-note").textContent = note;
 
@@ -541,10 +558,10 @@ function compItemHtml(c) {
         <div class="li-badges">
           <span class="badge ${REG_CLASS[c.registration_status]}">${esc(regLabel(c))}</span>
           ${c.pdga_tier ? `<span class="badge">PDGA ${esc(c.pdga_tier)}</span>` : ""}
-          ${c.duration_days > 1 ? `<span class="badge">${c.duration_days} pv</span>` : ""}
-          ${c.coords_suspicious ? '<span class="badge warn-badge">⚠ sijainti?</span>' : ""}
-          ${c.lat == null ? '<span class="badge loc-badge" title="Sijainti tuntematon – ei karttamerkkiä">📍?</span>' : ""}
-          ${c.location_source === "nominatim" ? '<span class="badge loc-badge" title="Likimääräinen sijainti (OpenStreetMap)">📍≈</span>' : ""}
+          ${c.duration_days > 1 ? `<span class="badge">${I18n.t("competition.daysShort", { count: c.duration_days })}</span>` : ""}
+          ${c.coords_suspicious ? `<span class="badge warn-badge">⚠ ${I18n.t("competition.locationUnknownShort")}</span>` : ""}
+          ${c.lat == null ? `<span class="badge loc-badge" title="${I18n.t("competition.locationUnknown")}">📍?</span>` : ""}
+          ${c.location_source === "nominatim" ? `<span class="badge loc-badge" title="${I18n.t("competition.locationApprox", { location: "OpenStreetMap" })}">📍≈</span>` : ""}
         </div>
         <div class="li-details" hidden></div>
       </li>`;
@@ -566,19 +583,19 @@ function renderLists() {
         ),
       )
     : data.series;
-  $("#tab-comps").textContent = terms.length ? `Kilpailut (${items.length}/${data.count})` : `Kilpailut (${data.count})`;
-  $("#tab-series").textContent = terms.length ? `Sarjat (${series.length}/${data.series.length})` : `Sarjat (${data.series.length})`;
+  $("#tab-comps").textContent = terms.length ? `${I18n.t("tabs.competitions")} (${items.length}/${data.count})` : `${I18n.t("tabs.competitions")} (${data.count})`;
+  $("#tab-series").textContent = terms.length ? `${I18n.t("tabs.series")} (${series.length}/${data.series.length})` : `${I18n.t("tabs.series")} (${data.series.length})`;
   renderSeries(series, terms.length > 0);
-  const empty = terms.length ? "Ei hakutuloksia. Haku koskee vain listaa, ei karttaa." : "Ei tuloksia. Kokeile muuttaa suodattimia.";
+  const empty = terms.length ? `${I18n.t("results.noSearchResults")} ${I18n.t("results.searchNote")}` : I18n.t("results.noResults");
 
   $("#comp-list").innerHTML = items.length ? items.map(compItemHtml).join("") : `<li class="empty">${empty}</li>`;
 
   const weekly = items.filter(isWeekly);
   const weeklyTotal = data.items.filter(isWeekly).length;
-  $("#tab-weekly").textContent = terms.length ? `Viikkokisat (${weekly.length}/${weeklyTotal})` : `Viikkokisat (${weeklyTotal})`;
+  $("#tab-weekly").textContent = terms.length ? `${I18n.t("tabs.weekly")} (${weekly.length}/${weeklyTotal})` : `${I18n.t("tabs.weekly")} (${weeklyTotal})`;
   $("#weekly-list").innerHTML =
-    '<li class="empty list-note">Kilpailut, joiden nimessä on viikkokisa, viikkokilpailu, viikkarit, vk-kisat tai weekly.</li>' +
-    (weekly.length ? weekly.map(compItemHtml).join("") : `<li class="empty">${terms.length ? "Ei hakutuloksia." : "Ei viikkokisoja näillä suodattimilla."}</li>`);
+    `<li class="empty list-note">${I18n.t("results.weeklyNote")}</li>` +
+    (weekly.length ? weekly.map(compItemHtml).join("") : `<li class="empty">${terms.length ? I18n.t("results.noSearchResults") : I18n.t("results.noWeekly")}</li>`);
 }
 $("#list-search").addEventListener("input", debounce(renderLists, 120));
 
@@ -586,7 +603,7 @@ $("#list-search").addEventListener("input", debounce(renderLists, 120));
 function renderSeries(series, searching = false) {
   const ul = $("#series-list");
   if (!series.length) {
-    ul.innerHTML = `<li class="empty">${searching ? "Ei hakutuloksia." : "Ei tuloksia. Kokeile muuttaa suodattimia."}</li>`;
+    ul.innerHTML = `<li class="empty">${searching ? I18n.t("results.noSearchResults") : I18n.t("results.noResults")}</li>`;
     return;
   }
   const byId = new Map(state.items.map((c) => [c.id, c]));
@@ -600,7 +617,7 @@ function renderSeries(series, searching = false) {
         .map(
           (c) => `<li data-id="${esc(c.id)}" tabindex="0"><span class="dot ${REG_CLASS[c.registration_status]}"></span>
             <b>${esc(dateText(c))}</b> ${esc(c.name.split(" → ").slice(1).join(" → ") || c.name)}
-            <span class="muted">· ${esc((c.course_name || "paikka ei tiedossa").split(" → ")[0])}${
+            <span class="muted">· ${esc((c.course_name || I18n.t("competition.placeUnknown")).split(" → ")[0])}${
               c.distance_km != null ? ` · ${distanceShort(c)}` : c.lat == null ? " · 📍?" : ""
             }</span><div class="li-details" hidden></div></li>`,
         )
@@ -609,16 +626,16 @@ function renderSeries(series, searching = false) {
       <li class="series-card" data-series="${esc(s.name)}">
         <div class="li-top">
           <span class="li-name">${esc(s.name)}</span>
-          <span class="li-dist">${s.nearest_km != null ? `lähin ${state.distanceKind === "driving" ? "🚗 " : ""}${s.nearest_km} km` : ""}</span>
+          <span class="li-dist">${s.nearest_km != null ? `${I18n.t("competition.nearest")} ${state.distanceKind === "driving" ? "🚗 " : ""}${s.nearest_km} km` : ""}</span>
         </div>
-        <div class="li-meta">${s.count} osakilpailua · ${esc(range)}${venues ? " · " + esc(venues) : ""}</div>
-        <div class="li-meta">Seuraava: ${esc(fmtDate(s.next.date_start))}
+        <div class="li-meta">${I18n.t("competition.eventsCount", { count: s.count })} · ${esc(range)}${venues ? " · " + esc(venues) : ""}</div>
+        <div class="li-meta">${I18n.t("competition.nextLabel")}: ${esc(fmtDate(s.next.date_start))}
           <span class="badge ${REG_CLASS[s.next.registration_status]}">${esc(regLabel(byId.get(s.next.id) ?? s.next))}</span>
           ${s.unlocated ? `<span class="badge loc-badge">${s.unlocated} × 📍?</span>` : ""}
         </div>
         <div class="series-actions">
-          <button type="button" data-act="toggle">Osakilpailut ▾</button>
-          <button type="button" data-act="map">Näytä kartalla</button>
+          <button type="button" data-act="toggle">${I18n.t("common.seriesEvents")} ▾</button>
+          <button type="button" data-act="map">${I18n.t("common.showOnMap")}</button>
           ${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">Metrix ↗</a>` : ""}
         </div>
         <ol class="series-events comp-list" hidden>${events}</ol>
@@ -646,7 +663,7 @@ $("#series-list").addEventListener("click", (e) => {
   if (btn.dataset.act === "toggle") {
     const ol = card.querySelector(".series-events");
     ol.hidden = !ol.hidden;
-    btn.textContent = ol.hidden ? "Osakilpailut ▾" : "Osakilpailut ▴";
+    btn.textContent = ol.hidden ? `${I18n.t("common.seriesEvents")} ▾` : `${I18n.t("common.seriesEvents")} ▴`;
   } else if (btn.dataset.act === "map") {
     setSeries(card.dataset.series);
   }
@@ -786,14 +803,14 @@ function hidePanel() {
   drawMarkers();
 }
 
-const fmtDayShort = (iso) => new Date(iso + "T00:00:00").toLocaleDateString("fi-FI", { weekday: "short", day: "numeric", month: "numeric" });
+const fmtDayShort = (iso) => I18n.formatDate(iso + "T00:00:00", { weekday: "short", day: "numeric", month: "numeric" });
 const fmtDayLong = (iso) =>
-  new Date(iso + "T00:00:00").toLocaleDateString("fi-FI", { weekday: "short", day: "numeric", month: "numeric", year: "numeric" });
+  I18n.formatDate(iso + "T00:00:00", { weekday: "short", day: "numeric", month: "numeric", year: "numeric" });
 const hasTime = (c) => c.start_time && c.start_time !== "00:00";
 const isMultiDay = (c) => c.date_end && c.date_end !== c.date_start;
 // "Series → Event" split into its parts.
 function nameParts(c) {
-  if (!c.name) return { series: "", title: UNNAMED };
+  if (!c.name) return { series: "", title: unnamedCompetition() };
   const i = c.name.indexOf(" → ");
   return c.parent_name && i >= 0 ? { series: c.name.slice(0, i), title: c.name.slice(i + 3) } : { series: "", title: c.name };
 }
@@ -806,17 +823,17 @@ function panelFactsHtml(c) {
   const out = [];
   out.push(
     isMultiDay(c)
-      ? fact("Ajankohta", `${esc(fmtDayShort(c.date_start))} – ${esc(fmtDayLong(c.date_end))}`, c.duration_days ? `${c.duration_days} päivää` : "")
-      : fact("Ajankohta", esc(fmtDayLong(c.date_start)), hasTime(c) ? `klo ${esc(c.start_time)}` : ""),
+      ? fact(I18n.t("competition.date"), `${esc(fmtDayShort(c.date_start))} – ${esc(fmtDayLong(c.date_end))}`, c.duration_days ? I18n.t("competition.days", { count: c.duration_days }) : "")
+      : fact(I18n.t("competition.date"), esc(fmtDayLong(c.date_start)), hasTime(c) ? `${I18n.current === "en" ? "at" : I18n.current === "fr" ? "à" : I18n.current === "et" ? "kell" : "klo"} ${esc(c.start_time)}` : ""),
   );
-  out.push(fact("Ilmoittautuminen", esc(regLabel(c)), esc(regWhen(c)), REG_CLASS[c.registration_status] ?? ""));
+  out.push(fact(I18n.t("competition.registration"), esc(regLabel(c)), esc(regWhen(c)), REG_CLASS[c.registration_status] ?? ""));
   const players = playersText(c);
-  if (players) out.push(fact("Ilmoittautuneet", esc(players), "paikkamäärä näkyy Metrixissä"));
-  if (c.distance_km == null) out.push(fact("Etäisyys", "Ei tiedossa", "aseta oma sijainti"));
+  if (players) out.push(fact(I18n.t("competition.registered"), esc(players), I18n.t("competition.seatCapacity")));
+  if (c.distance_km == null) out.push(fact(I18n.t("competition.distance"), I18n.t("distance.unknown"), I18n.t("distance.atUnknownLocation")));
   else if (c.distance_kind === "driving")
     out.push(fact("Etäisyys", `${c.distance_km} km`, `noin ${esc(fmtDuration(c.drive_minutes))} ajaen · linnuntietä ${c.straight_km} km`));
-  else out.push(fact("Etäisyys", `${c.distance_km} km`, "linnuntietä"));
-  out.push(fact("Rata", esc(c.course_name || "Ei tiedossa"), "", (c.course_name || "").length > 26 ? "long" : ""));
+  else out.push(fact(I18n.t("competition.distance"), `${c.distance_km} km`, I18n.t("filters.straight")));
+  out.push(fact(I18n.t("competition.course"), esc(c.course_name || I18n.t("competition.courseUnknown")), "", (c.course_name || "").length > 26 ? "long" : ""));
   return out.join("");
 }
 
@@ -830,13 +847,13 @@ function panelDetailHtml(c) {
       ${c.pdga_tier ? `<span class="badge">PDGA ${esc(c.pdga_tier)}</span>` : ""}
     </div>
     <dl class="vp-facts">${panelFactsHtml(c)}</dl>
-    ${c.comment ? `<section class="vp-section"><h4>Lisätiedot</h4><p class="vp-comment">${esc(c.comment)}</p></section>` : ""}
+    ${c.comment ? `<section class="vp-section"><h4>${I18n.t("competition.details")}</h4><p class="vp-comment">${esc(c.comment)}</p></section>` : ""}
     ${locationNote(c)}
-    ${c.coords_suspicious ? '<p class="warn">⚠ Radan koordinaatit ovat Metrixissä Suomen ulkopuolella – sijainti ja etäisyys ovat todennäköisesti väärin.</p>' : ""}
+    ${c.coords_suspicious ? `<p class="warn">⚠ ${I18n.t("countryCoordinateWarning")}</p>` : ""}
     <div class="vp-actions">
-      <a class="vp-btn primary" href="${esc(c.url)}" target="_blank" rel="noopener">Avaa Metrixissä ↗</a>
-      ${c.distance_kind === "driving" ? '<button type="button" class="vp-btn" data-fit-route>Näytä reitti kartalla</button>' : ""}
-      ${c.parent_name ? `<button type="button" class="vp-btn" data-series="${esc(c.parent_name)}">Näytä sarjan osakilpailut</button>` : ""}
+      <a class="vp-btn primary" href="${esc(c.url)}" target="_blank" rel="noopener">${I18n.t("common.openMetrix")} ↗</a>
+      ${c.distance_kind === "driving" ? `<button type="button" class="vp-btn" data-fit-route>${I18n.t("common.showRoute")}</button>` : ""}
+      ${c.parent_name ? `<button type="button" class="vp-btn" data-series="${esc(c.parent_name)}">${I18n.t("competition.showSeriesEvents")}</button>` : ""}
     </div>`;
 }
 
@@ -851,7 +868,8 @@ function courseChipHtml(k, count) {
 // `course` is the competition's course when its venue has several.
 function panelRowHtml(c, active, course = null) {
   const { series, title } = nameParts(c);
-  const when = isMultiDay(c) ? `${fmtDayShort(c.date_start)} – ${fmtDayShort(c.date_end)}` : `${fmtDayShort(c.date_start)}${hasTime(c) ? ` klo ${c.start_time}` : ""}`;
+  const timePrefix = I18n.current === "en" ? "at" : I18n.current === "fr" ? "à" : I18n.current === "et" ? "kell" : "klo";
+  const when = isMultiDay(c) ? `${fmtDayShort(c.date_start)} – ${fmtDayShort(c.date_end)}` : `${fmtDayShort(c.date_start)}${hasTime(c) ? ` ${timePrefix} ${c.start_time}` : ""}`;
   return `<li data-id="${esc(c.id)}" data-st="${esc(c.registration_status)}" tabindex="0" class="${active ? "active" : ""}">
       <span class="vp-row-date">${esc(when)}</span>
       <span class="vp-row-name">${esc(title)}</span>
@@ -864,10 +882,10 @@ function panelRowHtml(c, active, course = null) {
 // "8 kilpailua · 5 rataa · 120 km · likimääräinen sijainti"
 function venueSubHtml(venue) {
   const sub = [nComps(venue.items.length), venue.courseCount > 1 ? nCourses(venue.courseCount) : "", distanceShort(venue.items[0])];
-  const approx = venue.approx ? ' · <span title="Sijainti päätelty radan nimestä">likimääräinen sijainti</span>' : "";
+  const approx = venue.approx ? ` · <span title="${I18n.t("competition.approxLocationTitle")}">${I18n.t("competition.approxLocation")}</span>` : "";
   return sub.filter(Boolean).map(esc).join(" · ") + approx;
 }
-const CLOSE_BTN = '<button type="button" class="vp-close" data-close aria-label="Sulje" title="Sulje (Esc)">✕</button>';
+const closeButtonHtml = () => `<button type="button" class="vp-close" data-close aria-label="${I18n.t("common.close")}" title="${I18n.t("common.close")} (Esc)">✕</button>`;
 
 function renderVenuePanel(venue) {
   const stepwise = panelIsFullWidth();
@@ -888,7 +906,7 @@ function renderVenuePanel(venue) {
         <p class="vp-sub">${venueSubHtml(venue)}</p>
         ${courses.length ? `<ul class="vp-courses">${courses.map((k) => `<li>${courseChipHtml(k, k.count)}</li>`).join("")}</ul>` : ""}
       </div>
-      ${CLOSE_BTN}
+      ${closeButtonHtml()}
     </header>
     <div class="vp-body${many ? "" : " single"}">
       ${many ? `<ol class="vp-list">${items.map((c) => panelRowHtml(c, c.id === sel.id, courseOf(c))).join("")}</ol>` : ""}
@@ -898,7 +916,7 @@ function renderVenuePanel(venue) {
 }
 
 // "3 kilpailua · seuraava la 20.12." or, for one, "1 kilpailu · la 20.12."
-const countAndNext = (n, next) => `${nComps(n)} · ${n > 1 ? "seuraava " : ""}${fmtDayShort(next.date_start)}`;
+const countAndNext = (n, next) => `${nComps(n)} · ${n > 1 ? I18n.t("competition.next") + " " : ""}${fmtDayShort(next.date_start)}`;
 const courseDotHtml = (k) => `<span class="vp-dot" data-slot="${k.slot % COURSE_COLOURS}"></span>`;
 
 // The choice of a course: all of the venue's competitions first, then its courses, busiest first.
@@ -908,7 +926,7 @@ function courseChoicesHtml(venue) {
       <span class="vp-choice-name">${nameHtml}</span>
       <span class="vp-choice-meta">${esc(countAndNext(count, next))}</span>
     </button></li>`;
-  const all = row("data-all", '<span class="vp-dot vp-dot-all"></span>', "Kaikki kilpailut", venue.items.length, venue.items[0]);
+  const all = row("data-all", '<span class="vp-dot vp-dot-all"></span>', I18n.t("competition.allCompetitions"), venue.items.length, venue.items[0]);
   const courses = PanelNav.courseRows(venue).map((k) => row(`data-course="${esc(k.name)}"`, courseDotHtml(k), esc(k.label), k.count, k.next));
   return all + courses.join("");
 }
@@ -920,13 +938,13 @@ function renderPanelLevel(venue) {
   const below = nav[nav.length - 2];
   if (top.level === "detail") state.panel.selectedId = state.panel.picked = top.id;
   const backRow = below
-    ? `<div class="vp-nav"><button type="button" class="vp-back" data-back>‹ ${below.level === "courses" ? "Radat" : "Kilpailut"}</button>${CLOSE_BTN}</div>`
+    ? `<div class="vp-nav"><button type="button" class="vp-back" data-back>‹ ${below.level === "courses" ? I18n.t("competition.courseMany", { count: 2 }) : I18n.t("tabs.competitions")}</button>${closeButtonHtml()}</div>`
     : "";
   // titleHtml and subHtml are HTML, escaped by the caller.
   const head = (titleHtml, subHtml, cls = "") => `${backRow}
     <header class="vp-head${cls}">
       <div><h2 tabindex="-1">${titleHtml}</h2>${subHtml ? `<p class="vp-sub">${subHtml}</p>` : ""}</div>
-      ${below ? "" : CLOSE_BTN}
+      ${below ? "" : closeButtonHtml()}
     </header>`;
   let html;
   if (top.level === "courses") {
@@ -940,7 +958,7 @@ function renderPanelLevel(venue) {
     let subHtml = venueSubHtml(venue);
     if (below) {
       const course = venue.courses.find((k) => k.name === top.course);
-      titleHtml = course ? courseDotHtml(course) + esc(course.label) : "Kaikki kilpailut";
+      titleHtml = course ? courseDotHtml(course) + esc(course.label) : I18n.t("competition.allCompetitions");
       subHtml = `${esc(venue.name)} · ${nComps(items.length)}`;
     }
     html = `${head(titleHtml, subHtml)}<div class="vp-body"><ol class="vp-list">${rows.join("")}</ol></div>`;
@@ -1115,7 +1133,8 @@ async function showRoute(competitionId) {
   if (!state.home || state.distanceKind !== "driving") return;
   const seq = routeSeq;
   try {
-    const r = await api("/api/route?competition_id=" + competitionId);
+    const r = await api("/api/route?competition_id=" + competitionId +
+      (usesCountry() ? "&country_code=" + state.country : ""));
     if (seq !== routeSeq) return;
     L.polyline(r.coords, { className: "route-casing", weight: 8, interactive: false }).addTo(routeLayer);
     routeLine = L.polyline(r.coords, { className: "route-line", weight: 4, interactive: false }).addTo(routeLayer);
@@ -1149,20 +1168,23 @@ async function loadCompetitions() {
     const data = await api("/api/competitions?" + readFilters().toString());
     if (seq === loadSeq) render(data);
   } catch (e) {
-    $("#result-summary").textContent = "Kilpailujen lataus epäonnistui.";
+    if (seq === loadSeq) $("#result-summary").textContent = I18n.t("results.loadFailed");
   }
 }
 
 // ---------------------------------------------------------------- status / refresh
+let statusSeq = 0;
 async function refreshStatus() {
-  const s = await api("/api/status");
+  const seq = ++statusSeq;
+  const s = await api("/api/status" + (usesCountry() ? "?country_code=" + state.country : ""));
+  if (seq !== statusSeq) return null;
   state.window = s.window;
   const el = $("#status-text");
   const btn = $("#refresh-btn");
   if (s.sync.running) {
     el.textContent = s.sync.total
-      ? `Päivitetään… ${s.sync.done}/${s.sync.total}`
-      : "Päivitetään…";
+      ? `${I18n.t("status.updating")} ${s.sync.done}/${s.sync.total}`
+      : I18n.t("status.updating");
     btn.disabled = true;
     if (!state.pollTimer) state.pollTimer = setInterval(refreshStatus, 3000);
   } else {
@@ -1172,11 +1194,11 @@ async function refreshStatus() {
       state.pollTimer = null;
     }
     const failed = s.last_run && s.last_run.status === "error";
-    el.textContent = s.last_success_at
-      ? `Päivitetty ${fmtDateTime(s.last_success_at)}${failed ? " · viimeisin päivitys epäonnistui" : ""}${s.stale ? " · tiedot voivat olla vanhentuneet" : ""}`
-      : failed
-        ? "Päivitys epäonnistui – yritä uudelleen"
-        : "Ei dataa vielä";
+    el.textContent = s.batch_pending_country ? I18n.t("country.pending", { country: s.batch_pending_country }) : s.last_success_at
+        ? `${I18n.t("status.updated", { time: fmtDateTime(s.last_success_at) })}${failed ? ` · ${I18n.t("status.updateFailedLatest")}` : ""}${s.stale ? ` · ${I18n.t("status.stale")}` : ""}`
+        : failed
+          ? I18n.t("status.updateFailed")
+          : I18n.t("status.noData");
     if (s.last_success_at && s.last_success_at !== state.lastSuccess) {
       state.lastSuccess = s.last_success_at;
       // init() does the first load itself. After that, new data (or the first data
@@ -1191,12 +1213,23 @@ async function refreshStatus() {
 }
 
 $("#refresh-btn").addEventListener("click", async () => {
-  const r = await api("/api/refresh", { method: "POST" });
-  if (!r.started && r.reason === "cooldown") {
-    $("#status-text").textContent = `Päivitetty juuri, yritä uudelleen ${Math.ceil(r.retry_after_s / 60)} min päästä`;
-    return;
+  const btn = $("#refresh-btn");
+  btn.disabled = true;
+  $("#status-text").textContent = I18n.t("status.updating");
+  try {
+    const r = await api("/api/refresh" + (usesCountry() ? "?country_code=" + state.country : ""), { method: "POST" });
+    if (!r.started && r.reason === "cooldown") {
+      $("#status-text").textContent = I18n.t("status.cooldown", { minutes: Math.ceil(r.retry_after_s / 60) });
+    } else {
+      await refreshStatus();
+      await loadCompetitions();
+    }
+  } catch (e) {
+    console.error(e);
+    $("#status-text").textContent = I18n.t("status.updateFailed");
+  } finally {
+    btn.disabled = false;
   }
-  setTimeout(refreshStatus, 500);
 });
 
 // ---------------------------------------------------------------- date presets
@@ -1206,7 +1239,7 @@ let datePresetsShown = ""; // the presets the menu was last built from
 // Today's presets (static/date-presets.js); "Kaikki" covers the fetched window.
 function datePresets() {
   const t = new Date();
-  return DatePresets.list(new Date(t.getFullYear(), t.getMonth(), t.getDate()), state.window);
+  return DatePresets.list(new Date(t.getFullYear(), t.getMonth(), t.getDate()), state.window, I18n.messages.datePresets);
 }
 
 // The menu shows the preset the date fields match, or "Oma aikaväli". Its labels follow the day.
@@ -1217,7 +1250,7 @@ function syncDatePreset() {
   if (shown !== datePresetsShown) {
     datePresetEl.innerHTML =
       presets.map((p) => `<option value="${p.id}">${esc(p.label)}</option>`).join("") +
-      '<option value="custom" disabled hidden>Oma aikaväli</option>';
+      `<option value="custom" disabled hidden>${I18n.t("common.customDateRange")}</option>`;
     datePresetsShown = shown;
   }
   const fields = { from: $("#f-date-from").value, to: $("#f-date-to").value, weekends: $("#f-weekends").checked };
@@ -1294,11 +1327,82 @@ function applyWindow(w) {
   $("#f-date-to").max = w.to;
   $("#f-date-from").min = w.from;
 }
+$("#country-select").addEventListener("change", async (event) => {
+  const country = event.target.value;
+  if ((!Object.hasOwn(COUNTRY_VIEWS, country) && !(country === "legacy" && !$("#legacy-option").disabled)) || country === state.country) return;
+  state.country = country;
+  try {
+    if (country === "legacy") localStorage.removeItem(COUNTRY_KEY);
+    else localStorage.setItem(COUNTRY_KEY, country);
+  } catch { /* storage unavailable */ }
+  ++loadSeq;
+  ++statusSeq;
+  state.lastSuccess = null;
+  state.series = null;
+  state.data = null;
+  state.items = [];
+  state.venues = [];
+  state.venueOf.clear();
+  hidePanel();
+  markerLayer.clearLayers();
+  for (const selector of ["#comp-list", "#series-list", "#weekly-list", "#geocode-results"]) $(selector).innerHTML = "";
+  $("#series-chip").hidden = true;
+  $("#result-summary").textContent = I18n.t("common.loading");
+  $("#status-text").textContent = I18n.t("common.loading");
+  state.fitNext = true;
+  if (country !== "legacy") map.setView(...COUNTRY_VIEWS[country]);
+  try {
+    const s = await refreshStatus();
+    if (!s || country !== state.country) return;
+    state.lastSuccess = s.last_success_at;
+    applyWindow(s.window);
+    $("#f-date-from").value = s.window.from;
+    $("#f-date-to").value = s.window.to;
+    await loadCompetitions();
+  } catch (e) {
+    if (country === state.country) {
+      console.error(e);
+      $("#status-text").textContent = I18n.t("status.pageLoadFailed");
+    }
+  }
+});
 (async function init() {
+  await I18n.ready;
+  const languageSelect = $("#language-select");
+  if (languageSelect) {
+    languageSelect.value = I18n.current;
+    languageSelect.addEventListener("change", async () => {
+      await I18n.setLanguage(languageSelect.value);
+      state.fitNext = true;
+      if (state.data) render(state.data);
+      syncDatePreset();
+      refreshStatus().catch(() => {});
+    });
+  }
+  document.addEventListener("i18n:changed", () => {
+    applyTheme();
+    syncDatePreset();
+  });
   // Polled every minute from the start; while a sync runs, refreshStatus polls faster itself.
   setInterval(() => refreshStatus().catch(() => {}), 60000);
   try {
-    const s = await refreshStatus();
+    let s = await refreshStatus();
+    if (STATIC_SITE && s.country_supported) {
+      state.countrySupported = true;
+      s = await refreshStatus();
+    } else if (STATIC_SITE) {
+      state.country = Object.hasOwn(COUNTRY_VIEWS, window.APP_CONFIG?.countryCode) ? window.APP_CONFIG.countryCode : "FI";
+      map.setView(...COUNTRY_VIEWS[state.country]);
+    } else if (s.legacy_available) {
+      $("#legacy-option").hidden = false;
+      $("#legacy-option").disabled = false;
+      if (!s.country_available) {
+        state.country = "legacy";
+        s = await refreshStatus();
+      }
+    }
+    $("#country-picker").hidden = !state.countrySupported;
+    $("#country-select").value = state.country;
     state.lastSuccess = s.last_success_at;
     state.home = await api("/api/home");
     renderHome();
@@ -1314,7 +1418,7 @@ function applyWindow(w) {
     else if (params.get("open")) focusCompetition(+params.get("open"));
   } catch (e) {
     console.error(e);
-    $("#status-text").textContent = "Sivun lataus epäonnistui – lataa sivu uudelleen";
+    $("#status-text").textContent = I18n.t("status.pageLoadFailed");
   }
 })();
 
@@ -1322,24 +1426,24 @@ function applyWindow(w) {
 const legend = L.control({ position: "bottomleft" });
 function legendHtml() {
   if (!isDiscTheme())
-    return `
-    <summary>Selite</summary>
-    <div><span class="pin st-open"></span>Ilmoittautuminen auki</div>
-    <div><span class="pin st-soon"></span>Ei vielä auki</div>
-    <div><span class="pin st-closed"></span>Sulkeutunut</div>
-    <div><span class="pin st-none"></span>Ei ilmoittautumisaikaa / ei tiedossa</div>
-    <div><span class="pin pin-approx st-none"></span>Likimääräinen sijainti (katkoviiva)</div>
-    <div class="muted">Numero = kilpailuja radalla tai alueella</div>`;
+  return `
+    <summary>${I18n.t("map.legend")}</summary>
+    <div><span class="pin st-open"></span>${I18n.t("registration.open")}</div>
+    <div><span class="pin st-soon"></span>${I18n.t("registration.notYet")}</div>
+    <div><span class="pin st-closed"></span>${I18n.t("registration.closed")}</div>
+    <div><span class="pin st-none"></span>${I18n.t("registration.unknown")} / ${I18n.t("registration.notKnown")}</div>
+    <div><span class="pin pin-approx st-none"></span>${I18n.t("competition.approxLocation")}</div>
+    <div class="muted">${I18n.t("competition.numberIsCourses")}</div>`;
   const one = (spec) => `<span class="lg-icon">${basketSvg({ status: "unknown", count: null, ...spec }).svg}</span>`;
   return `
-    <summary>Selite</summary>
-    <div class="lg">${one({ status: "open" })}Ilmoittautuminen auki</div>
-    <div class="lg">${one({ status: "not_yet_open" })}Ei vielä auki</div>
-    <div class="lg">${one({ status: "closed" })}Sulkeutunut</div>
-    <div class="lg">${one({})}Ei ilmoittautumisaikaa / ei tiedossa</div>
-    <div class="lg">${one({ approx: true })}Likimääräinen sijainti</div>
-    <div class="lg">${one({ status: "open", count: 3 })}Luku = radan kilpailut</div>
-    <div class="lg">${one({ status: "open", count: 12, cluster: true })}Useita ratoja – lähennä</div>`;
+    <summary>${I18n.t("map.legend")}</summary>
+    <div class="lg">${one({ status: "open" })}${I18n.t("registration.open")}</div>
+    <div class="lg">${one({ status: "not_yet_open" })}${I18n.t("registration.notYet")}</div>
+    <div class="lg">${one({ status: "closed" })}${I18n.t("registration.closed")}</div>
+    <div class="lg">${one({})}${I18n.t("registration.unknown")} / ${I18n.t("registration.notKnown")}</div>
+    <div class="lg">${one({ approx: true })}${I18n.t("competition.approxLocation")}</div>
+      <div class="lg">${one({ status: "open", count: 3 })}${I18n.t("competition.numberIsCourses")}</div>
+    <div class="lg">${one({ status: "open", count: 12, cluster: true })}${I18n.t("map.clusterZoom")}</div>`;
 }
 let legendEl = null;
 legend.onAdd = () => {
@@ -1357,7 +1461,7 @@ function applyTheme() {
   const disc = isDiscTheme();
   const status = document.querySelector(".status");
   (disc ? $("#status-slot") : document.querySelector(".topbar")).appendChild(status);
-  $("#theme-toggle").textContent = disc ? "Perinteinen ulkoasu" : "Uusi ulkoasu";
+  $("#theme-toggle").textContent = disc ? I18n.t("header.themeClassic") : I18n.t("header.themeDisc");
   $("#theme-toggle").hidden = STATIC_SITE; // the static site has only the new look
   $("#about-btn").hidden = !STATIC_SITE;
   if (legendEl) legendEl.innerHTML = legendHtml();

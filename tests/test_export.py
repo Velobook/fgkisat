@@ -132,9 +132,15 @@ def test_main_builds_site_folder_in_static_mode(tmp_path, monkeypatch):
 
     assert main(["--site-dir", str(site), "--no-sync"]) == 0
     assert len(json.loads((site / "data" / "competitions.json").read_text(encoding="utf-8"))["competitions"]) == 2
-    for name in ("index.html", "app.js", "core.js", "store.js", "style.css", "theme.css"):
+    for name in ("index.html", "app.js", "core.js", "store.js", "style.css", "theme.css", "i18n.js"):
         assert (site / name).is_file(), name
     assert '"static"' in (site / "config.js").read_text(encoding="utf-8")
+    assert (site / "i18n" / "fi.json").is_file()
+    assert (site / "i18n" / "en.json").is_file()
+    assert (site / "i18n" / "fr.json").is_file()
+    assert (site / "i18n" / "et.json").is_file()
+    assert (site / "i18n" / "lv.json").is_file()
+    assert (site / "i18n" / "lt.json").is_file()
     # The repository copy stays in server mode for the local FastAPI version.
     assert '"server"' in (export_mod.STATIC_DIR / "config.js").read_text(encoding="utf-8")
 

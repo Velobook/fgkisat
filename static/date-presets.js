@@ -8,7 +8,7 @@
 })(typeof self !== "undefined" ? self : this, function (Core) {
   "use strict";
 
-  const MONTHS = [
+  const FINNISH_MONTHS = [
     "Tammikuu", "Helmikuu", "Maaliskuu", "Huhtikuu", "Toukokuu", "Kesäkuu",
     "Heinäkuu", "Elokuu", "Syyskuu", "Lokakuu", "Marraskuu", "Joulukuu",
   ];
@@ -27,7 +27,8 @@
 
   // `today` is a local date; `dataWindow` ({from, to}, YYYY-MM-DD) the dates the data covers, which
   // "Kaikki" shows. Until they are known, "Kaikki" covers the next 183 days.
-  function list(today, dataWindow) {
+  function list(today, dataWindow, strings) {
+    const MONTHS = strings?.months || FINNISH_MONTHS;
     const all = dataWindow || { from: iso(today), to: iso(addDays(today, 183)) };
     const dow = today.getDay(); // 0 = Sunday, 6 = Saturday
     // The coming weekend, Saturday to Sunday; from today on if it is the weekend already.
@@ -41,14 +42,14 @@
     const nextLast = new Date(today.getFullYear(), today.getMonth() + 2, 0);
     const nextMonth = MONTHS[nextFirst.getMonth()];
     return [
-      preset("thisWeekend", `Viikonloppu ${dayRange(weekendFrom, sun)}`, weekendFrom, sun),
-      preset("nextWeekend", `Viikonloppu ${dayRange(nextSat, nextSun)}`, nextSat, nextSun),
-      preset("next7", "Seuraavat 7 päivää", today, addDays(today, 6)),
+      preset("thisWeekend", (strings?.weekend || "Viikonloppu {range}").replace("{range}", dayRange(weekendFrom, sun)), weekendFrom, sun),
+      preset("nextWeekend", (strings?.nextWeekend || strings?.weekend || "Viikonloppu {range}").replace("{range}", dayRange(nextSat, nextSun)), nextSat, nextSun),
+      preset("next7", strings?.next7 || "Seuraavat 7 päivää", today, addDays(today, 6)),
       preset("thisMonth", MONTHS[today.getMonth()], today, monthEnd),
       preset("nextMonth", nextMonth, nextFirst, nextLast),
-      preset("nextMonthWeekends", `${nextMonth}n viikonloput`, nextFirst, nextLast, true),
-      preset("next3m", "Seuraavat 3 kuukautta", today, new Date(today.getFullYear(), today.getMonth() + 3, today.getDate())),
-      { id: "all", label: "Kaikki", from: all.from, to: all.to, weekends: false },
+      preset("nextMonthWeekends", (strings?.thisMonthWeekends || "{month}n viikonloput").replace("{month}", nextMonth), nextFirst, nextLast, true),
+      preset("next3m", strings?.next3m || "Seuraavat 3 kuukautta", today, new Date(today.getFullYear(), today.getMonth() + 3, today.getDate())),
+      { id: "all", label: strings?.all || "Kaikki", from: all.from, to: all.to, weekends: false },
     ];
   }
 

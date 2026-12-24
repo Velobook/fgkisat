@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import threading
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
@@ -15,8 +14,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api.routes import router
 from app.config import PROJECT_ROOT, get_settings
-from app.db import init_db, session
-from app.metrix.sync import run_sync, seconds_until_request_allowed
+from app.db import init_db
+from app.metrix.batch_runner import run_due_country
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 # httpx request logging is silenced in app.metrix.client.
@@ -28,23 +27,14 @@ LOCAL_HOSTS = ["127.0.0.1", "localhost"]
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
-def _sync_due() -> bool:
-    """True when no request went to Metrix within sync_interval_hours.
-
-    Failed runs count as well: an error is retried after the same interval, not at every
-    check. run_sync enforces the same limit; this only keeps the log quiet.
-    """
-    s = get_settings()
-    with session(s.db_path) as conn:
-        return seconds_until_request_allowed(conn, datetime.now(UTC), s.sync_interval_hours * 3600) == 0
-
-
 def _tick() -> None:
-    """One scheduler check."""
+    """Process at most one due country; the database enforces all intervals."""
     try:
-        if _sync_due():
-            log.info("Starting scheduled sync")
-            run_sync(get_settings())
+        result = run_due_country(get_settings())
+        if result["status"] in {"ok", "error"}:
+            log.info("Scheduled country sync: %s (%s)", result["status"], result.get("country"))
+        elif result["status"] == "running":
+            log.warning("Country sync is running or an interrupted claim requires recovery")
     except Exception:
         log.exception("Scheduled sync crashed")
 

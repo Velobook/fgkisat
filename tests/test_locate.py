@@ -61,6 +61,17 @@ def test_nominatim_requires_exactly_one_result():
     assert resolve("Sibeliuksenpuisto", None, g) is None
 
 
+@pytest.mark.parametrize("country,lat,lng", [
+    ("FI", 60.17, 24.94), ("EE", 59.44, 24.75), ("LV", 56.95, 24.11),
+    ("LT", 54.69, 25.28), ("FR", 48.86, 2.35), ("FR", -21.12, 55.53),
+])
+def test_nominatim_accepts_only_the_requested_country(country, lat, lng):
+    g = fake_geocode({"Disc golf park": [hit(lat, lng)]})
+    assert resolve("Disc golf park", None, g, country_code=country) is not None
+    outside = fake_geocode({"Disc golf park": [hit(0, 0)]})
+    assert resolve("Disc golf park", None, outside, country_code=country) is None
+
+
 def test_nominatim_rejects_non_venue_category():
     g = fake_geocode({"Kauttua": [hit(61.1, 22.1, "place")]})
     assert resolve("Kauttua", None, g) is None

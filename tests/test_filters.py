@@ -59,6 +59,15 @@ def test_view_distance():
     assert v.distance_kind == "straight_line" and v.straight_km == v.distance_km
 
 
+def test_country_specific_coordinate_checks():
+    for country, lat, lng in [("FI", 60.17, 24.94), ("EE", 59.44, 24.75),
+                              ("LV", 56.95, 24.11), ("LT", 54.69, 25.28),
+                              ("FR", 48.86, 2.35), ("FR", -21.12, 55.53)]:
+        assert not build_view(row(lat=lat, lng=lng), NOW, None, country_code=country).coords_suspicious
+        assert build_view(row(lat=0, lng=0), NOW, None, country_code=country).coords_suspicious
+    assert build_view(row(lat=48.86, lng=2.35), NOW, None, country_code="FI").coords_suspicious
+
+
 def test_view_carries_the_pdga_tier():
     assert view(pdga_tier="C").pdga_tier == "C"
     assert view().pdga_tier is None

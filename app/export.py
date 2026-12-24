@@ -22,9 +22,12 @@ import sys
 import tempfile
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from app.config import PROJECT_ROOT, Settings, get_settings
 from app.db import init_db, last_successful_sync, session
+from app.metrix.batch import COUNTRIES
+from app.metrix.country_sync import COUNTRY_TIMEZONES
 from app.metrix.sync import METRIX_TZ, add_months, run_sync
 
 log = logging.getLogger("app.export")
@@ -33,10 +36,11 @@ DEFAULT_SITE_DIR = PROJECT_ROOT / "site"
 STATIC_DIR = PROJECT_ROOT / "static"
 DATA_FILE = Path("data") / "competitions.json"  # relative to the site folder
 # Tells the frontend to use the in-browser data layer (static/store.js) instead of the HTTP API.
-STATIC_CONFIG_JS = '// Written by app.export.\nwindow.APP_CONFIG = { mode: "static" };\n'
+STATIC_CONFIG_JS = '// Written by app.export.\nwindow.APP_CONFIG = { mode: "static", countryCode: "{country_code}" };\n'
 # 3: a registration bound may be an interval "earliest/latest" (app.metrix.api). A page of
 # version 2 would read one as "open", so it refuses this file instead (static/store.js).
 SCHEMA_VERSION = 3
+COUNTRY_SCHEMA_VERSION = 4
 
 # Columns copied as-is from the competitions table. Nothing else reaches the public file.
 # Metrix's comment field is left out on purpose: organisers write their names and phone
@@ -82,6 +86,33 @@ def build_export(conn, settings: Settings) -> dict:
     }
 
 
+def build_country_export(conn, settings: Settings) -> dict:
+    """Export each country's last successful dataset and latest run status separately."""
+    countries = {}
+    for country in COUNTRIES:
+        ok = conn.execute(
+            "SELECT * FROM country_sync_runs WHERE country_code=? AND status='ok' ORDER BY id DESC LIMIT 1",
+            (country,),
+        ).fetchone()
+        last = conn.execute(
+            "SELECT status FROM country_sync_runs WHERE country_code=? ORDER BY id DESC LIMIT 1", (country,)
+        ).fetchone()
+        rows = conn.execute(
+            "SELECT * FROM country_competitions WHERE country_code=? ORDER BY id", (country,)
+        ).fetchall()
+        window = None
+        if ok:
+            start = datetime.fromisoformat(ok["started_at"]).astimezone(ZoneInfo(COUNTRY_TIMEZONES[country])).date()
+            window = {"from": start.isoformat(), "to": add_months(start, settings.window_months).isoformat()}
+        countries[country] = {
+            "generated_at": ok["finished_at"] if ok else None,
+            "window": window,
+            "last_run_status": last["status"] if last else None,
+            "competitions": [_competition(r) for r in rows] if ok else [],
+        }
+    return {"schema_version": COUNTRY_SCHEMA_VERSION, "metrix_base_url": settings.metrix_base_url, "countries": countries}
+
+
 def write_json_atomic(data: dict, path: Path) -> None:
     """Write via a temp file and rename, so readers never see a half-written file."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -96,10 +127,11 @@ def write_json_atomic(data: dict, path: Path) -> None:
         raise
 
 
-def assemble_site(site_dir: Path, static_dir: Path = STATIC_DIR) -> None:
+def assemble_site(site_dir: Path, static_dir: Path = STATIC_DIR, country_code: str = "FI") -> None:
     """Copy the frontend into the site folder and switch it to static mode."""
     shutil.copytree(static_dir, site_dir, dirs_exist_ok=True)
-    (site_dir / "config.js").write_text(STATIC_CONFIG_JS, encoding="utf-8")
+    config = STATIC_CONFIG_JS.replace("{country_code}", country_code.replace("\\", "\\\\").replace('"', '\\"'))
+    (site_dir / "config.js").write_text(config, encoding="utf-8")
 
 
 def export(settings: Settings, out: Path, sync: bool = True) -> dict:
@@ -118,6 +150,17 @@ def export(settings: Settings, out: Path, sync: bool = True) -> dict:
     return data
 
 
+def export_countries(settings: Settings, out: Path) -> dict:
+    """Export the country snapshots without sending any Metrix requests."""
+    init_db(settings.db_path)
+    with session(settings.db_path) as conn:
+        data = build_country_export(conn, settings)
+    if not any(country["generated_at"] for country in data["countries"].values()):
+        raise ExportError("no successful country sync in the database")
+    write_json_atomic(data, out)
+    return data
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build the static site folder: frontend files and competition data.")
     parser.add_argument(
@@ -127,22 +170,33 @@ def main(argv: list[str] | None = None) -> int:
         "--no-sync", action="store_true",
         help="skip fetching from Metrix and export what the local database already has",
     )
+    parser.add_argument(
+        "--country-snapshot", action="store_true",
+        help="export country datasets without sending requests (requires --no-sync)",
+    )
     args = parser.parse_args(argv)
+    if args.country_snapshot and not args.no_sync:
+        parser.error("--country-snapshot requires --no-sync")
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # httpx request logging is silenced in app.metrix.client.
 
     out = args.site_dir / DATA_FILE
     try:
-        data = export(get_settings(), out, sync=not args.no_sync)
+        data = (export_countries(get_settings(), out) if args.country_snapshot
+                else export(get_settings(), out, sync=not args.no_sync))
     except ExportError as e:
         log.error("Export aborted, existing data file left untouched: %s", e)
         return 1
-    assemble_site(args.site_dir)
-    log.info(
-        "Exported %d competitions (data from %s) to %s, %d bytes",
-        len(data["competitions"]), data["generated_at"], out, out.stat().st_size,
-    )
+    assemble_site(args.site_dir, country_code=get_settings().country_code)
+    if args.country_snapshot:
+        count = sum(len(country["competitions"]) for country in data["countries"].values())
+        log.info("Exported %d country competitions to %s, %d bytes", count, out, out.stat().st_size)
+    else:
+        log.info(
+            "Exported %d competitions (data from %s) to %s, %d bytes",
+            len(data["competitions"]), data["generated_at"], out, out.stat().st_size,
+        )
     return 0
 
 

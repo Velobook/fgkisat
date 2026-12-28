@@ -1,56 +1,34 @@
-"""Two-phase batch execution for publication jobs with durable external checkpoints.
+"""Reserve and execute a publication cycle with durable external checkpointing.
 
-The caller must persist the database after reserve() and before execute(). If a job
-stops after the checkpoint, the running claim remains blocked until explicitly resolved.
+The caller must persist the database after reserve() and before execute(). Independent
+copies still require external serialization and durable coordination across runners.
 """
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 
 from app.config import Settings
-from app.db import session
-from app.metrix.batch import Claim, claim_country, finish_country, init_batch_tables
 from app.metrix.client import CachingClient
-from app.metrix.country_sync import sync_country
+from app.metrix.cycle_runner import coordinator_for, run_country_cycle
+from app.metrix.sync_coordinator import CycleReservation
 
 
-def reserve(settings: Settings, now: datetime) -> Claim:
-    """Reserve a country, without sending any requests."""
+def reserve(settings: Settings, now: datetime) -> CycleReservation:
+    """Reserve a complete cycle without sending requests."""
     if settings.metrix_integration_code is None:
         raise ValueError("METRIX_INTEGRATION_CODE is not configured")
-    init_batch_tables(settings.db_path)
-    return claim_country(settings.db_path, now, settings.batch_interval_hours * 3600,
-                         settings.batch_country_interval_s)
+    coordinator = coordinator_for(settings)
+    coordinator.initialize()
+    return coordinator.reserve_cycle(now)
 
 
-def execute(settings: Settings, claim: Claim, *, client: CachingClient | None = None,
-            clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> dict:
-    """Execute a previously checkpointed claim. The caller must serialize job execution."""
-    if claim.status != "claimed" or claim.country is None or claim.batch_id is None:
+def execute(settings: Settings, claim: CycleReservation, *, client: CachingClient | None = None,
+            clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+            sleep: Callable[[float], None] = time.sleep) -> dict:
+    """Execute a checkpointed complete cycle at most once per shared database."""
+    if claim.status != "reserved" or claim.cycle_id is None:
         raise ValueError("invalid publication claim")
-    with session(settings.db_path) as conn:
-        row = conn.execute(
-            "SELECT started_at FROM sync_batch_countries WHERE batch_id=? AND country_code=? AND status='running'",
-            (claim.batch_id, claim.country),
-        ).fetchone()
-    if row is None:
-        raise ValueError("publication claim is not running")
-    started = datetime.fromisoformat(row["started_at"])
-    own_client = None
-    success = False
-    try:
-        if client is None:
-            client = own_client = CachingClient(
-                settings.cache_dir, settings.http_user_agent, settings.min_request_interval_s
-            )
-        result = sync_country(settings, claim.country, started, client)
-        success = result["status"] == "ok"
-        return result
-    finally:
-        try:
-            if own_client is not None:
-                own_client.close()
-        finally:
-            finish_country(settings.db_path, claim, clock(), success=success)
+    return run_country_cycle(settings, reservation=claim, client=client, clock=clock, sleep=sleep)

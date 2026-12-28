@@ -183,6 +183,24 @@ def latest_sync(conn: sqlite3.Connection) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1").fetchone()
 
 
+def use_country_snapshot(conn: sqlite3.Connection, country: str) -> bool:
+    """Use a country's last successful dataset when it is newer than the legacy dataset."""
+    country_run = conn.execute(
+        "SELECT started_at FROM country_sync_runs WHERE country_code=? AND status='ok' ORDER BY id DESC LIMIT 1",
+        (country,),
+    ).fetchone()
+    if country_run is None:
+        return False
+    legacy_run = last_successful_sync(conn)
+    if legacy_run is None:
+        return True
+    country_time = datetime.fromisoformat(country_run["started_at"])
+    legacy_time = datetime.fromisoformat(legacy_run["started_at"])
+    if country_time.utcoffset() is None or legacy_time.utcoffset() is None:
+        raise ValueError("synchronization history must include an offset")
+    return country_time > legacy_time
+
+
 def last_request_run(conn: sqlite3.Connection) -> sqlite3.Row | None:
     """The latest sync run that may have sent a request to Metrix, whatever its outcome.
 

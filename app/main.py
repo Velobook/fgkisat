@@ -15,7 +15,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from app.api.routes import router
 from app.config import PROJECT_ROOT, get_settings
 from app.db import init_db
-from app.metrix.batch_runner import run_due_country
+from app.metrix.cycle_runner import run_country_cycle
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 # httpx request logging is silenced in app.metrix.client.
@@ -28,15 +28,15 @@ SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
 def _tick() -> None:
-    """Process at most one due country; the database enforces all intervals."""
+    """Run a complete due cycle; SQLite enforces cycle eligibility."""
     try:
-        result = run_due_country(get_settings())
+        result = run_country_cycle(get_settings())
         if result["status"] in {"ok", "error"}:
-            log.info("Scheduled country sync: %s (%s)", result["status"], result.get("country"))
+            log.info("Scheduled country cycle: %s (%s)", result["status"], result.get("countries"))
         elif result["status"] == "running":
             log.warning("Country sync is running or an interrupted claim requires recovery")
-    except Exception:
-        log.exception("Scheduled sync crashed")
+    except Exception as exc:
+        log.error("Scheduled sync crashed (%s); inspect the cycle reservation before recovery", type(exc).__name__)
 
 
 def _scheduler(stop: threading.Event) -> None:

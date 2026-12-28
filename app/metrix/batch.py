@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal, NamedTuple
 
 from app.db import connect, last_request_run
+from app.metrix.coordination import active_cycle, active_legacy, latest_external_starts
 
 COUNTRIES = ("FI", "EE", "LV", "LT", "FR")
 
@@ -53,8 +54,8 @@ def _seconds_since(now: datetime, value: str) -> float:
     return (now - then).total_seconds()
 
 
-def claim_country(path: Path, now: datetime, batch_interval_s: float = 21600,
-                  country_interval_s: float = 600) -> Claim:
+def claim_country(path: Path, now: datetime, batch_interval_s: float = 10800,
+                  country_interval_s: float = 2) -> Claim:
     """Atomically reserve at most one country, respecting both elapsed intervals.
 
     Running claims never expire automatically: a process restart must first determine
@@ -73,16 +74,21 @@ def claim_country(path: Path, now: datetime, batch_interval_s: float = 21600,
         if running:
             conn.commit()
             return Claim("running", running["country_code"], running["batch_id"])
+        if active_legacy(conn) or active_cycle(conn):
+            conn.commit()
+            return Claim("running")
         batch = conn.execute("SELECT * FROM sync_batches ORDER BY id DESC LIMIT 1").fetchone()
         last = conn.execute("SELECT started_at FROM sync_batch_countries ORDER BY rowid DESC LIMIT 1").fetchone()
         wait = max(0, math.ceil(country_interval_s - _seconds_since(now, last["started_at"]))) if last else 0
         if batch is None or batch["completed_at"] is not None:
             if batch:
                 wait = max(wait, math.ceil(batch_interval_s - _seconds_since(now, batch["started_at"])))
-            elif conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_runs'").fetchone():
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_runs'").fetchone():
                 legacy = last_request_run(conn)
                 if legacy:
                     wait = max(wait, math.ceil(batch_interval_s - _seconds_since(now, legacy["started_at"])))
+            for started in latest_external_starts(conn):
+                wait = max(wait, math.ceil(batch_interval_s - (now - started).total_seconds()))
             if wait > 0:
                 conn.commit()
                 return Claim("waiting", retry_after_s=wait)

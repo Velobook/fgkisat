@@ -13,7 +13,7 @@ The site is non-commercial and is not operated by Disc Golf Metrix. Data is obta
 | | Public site | Local version |
 |---|---|---|
 | Where it runs | GitHub Pages; no application server | On your computer (`127.0.0.1`) |
-| Data retrieval | Scheduled GitHub Actions workflow, if enabled | Background scheduler in the application, if enabled |
+| Data retrieval | Stored data; the current workflow does not fetch | Background scheduler in the application, if enabled |
 | Integration code | GitHub Actions secret | Local `.env` file |
 | Filtering | In the browser (`static/core.js`) | On the server (`app/filters.py`) |
 | Distance | Straight-line | Driving distance via OSRM, with straight-line fallback |
@@ -27,18 +27,18 @@ In the local version, select one country at a time. Competitions are stored sepa
 
 Older competitions whose country is not confirmed remain separate: they are never automatically assigned to Finland or another country. When available, they appear as **Previous data (country unconfirmed)**. If no country sync has succeeded, this option is initially selected; choosing a country shows only that country's data. The `competitions`, `status`, `route`, and `geocode` API endpoints accept `country_code`; callers omitting it continue to use legacy data.
 
-The GitHub Pages workflow still uses the legacy single-country fetch and version 3 export, so country selection is not yet available there. A version 4 country snapshot and its browser reader exist, but the workflow has not been connected to them.
+The GitHub Pages workflow still exports version 3, so country selection is not yet available there. Its existing export command now uses stored data without fetching. A version 4 country snapshot and its browser reader exist, but the workflow has not been connected to them.
 
-**Important:** the local application and GitHub Actions have separate databases and request histories. Do not run both synchronizations with the same Integration code at the same time. Disabling local automatic synchronization does not disable the manual refresh button or the legacy export command.
+**Important:** the local application and GitHub Actions have separate databases and request histories. Do not run multiple synchronizers with the same Integration code. Disabling local automatic synchronization does not disable manual refresh or an explicitly synchronized export.
 
 ## Project structure
 
 | Path | Purpose |
 |---|---|
 | `app/metrix/api.py` | Metrix API request and parsing; exclusion of non-public competitions |
-| `app/metrix/sync.py` | Legacy single-country sync and shared processing |
+| `app/metrix/sync.py` | Legacy entry point and shared processing |
 | `app/metrix/country_sync.py` | Country-isolated competition synchronization |
-| `app/metrix/batch.py`, `batch_runner.py` | Persistent batch schedule and execution of the next country |
+| `app/metrix/sync_coordinator.py`, `cycle_runner.py`, `request_guard.py` | Persistent complete-cycle reservations, execution and request authorization |
 | `app/metrix/locate.py` | Venue location using the course registry or Nominatim |
 | `app/export.py` | Builds the static public site in `site/` |
 | `app/main.py`, `app/api/` | Local FastAPI server and endpoints |
@@ -49,7 +49,7 @@ The GitHub Pages workflow still uses the legacy single-country fetch and version
 | `static/date-presets.js`, `static/panel-nav.js` | Date presets and mobile information-panel navigation |
 | `static/store.js` | Browser-side equivalents of the API calls in static mode |
 | `static/vendor/leaflet/` | Unmodified Leaflet 1.9.4 distribution |
-| `.github/workflows/publish.yml` | Scheduled fetch and GitHub Pages publication workflow |
+| `.github/workflows/publish.yml` | GitHub Pages workflow; its current export runs without a fetch |
 | `tests/` | Automated tests and fixtures; competitions are fictional or anonymized, while some courses are real public registry entries |
 
 ## Metrix Integration code
@@ -70,12 +70,12 @@ Install [`uv`](https://docs.astral.sh/uv/) and configure the Integration code in
 
 ```sh
 uv sync
-uv run python -m app.export             # legacy single-country fetch and site build
-uv run python -m app.export --no-sync   # build from the existing legacy database data
+uv run python -m app.export             # build from stored data, without a fetch
+uv run python -m app.export --sync      # explicitly request a complete country cycle, then build
 python -m http.server -d site --bind 127.0.0.1 8080
 ```
 
-Open <http://localhost:8080>. Do not run the legacy fetch command at the same time as the local server: their schedules do not coordinate all requests.
+Open <http://localhost:8080>. Use `--sync` only on the designated sender after confirming Metrix policy. Processes using the same database share cycle reservations; separate databases do not coordinate.
 
 - `site/data/competitions.json` holds raw competition data. Registration status, distances, and filters are computed in the browser.
 - `generated_at` is the last successful fetch time, not the build time. The site warns when data is over a day old.
@@ -92,7 +92,7 @@ This requires at least one successful country sync in the local database. The Gi
 
 ### Publish to GitHub Pages
 
-GitHub Pages serves prepared static files; GitHub Actions runs the program that fetches the data and prepares those files. When the workflow is enabled and scheduled, `.github/workflows/publish.yml` is scheduled hourly, runs tests, uses the legacy fetch, and publishes the site. Its legacy fetch waits at least three hours since its last recorded request; GitHub can delay scheduled runs. On a fetch, test, or validation failure, the previous published site remains available.
+GitHub Pages serves prepared static files. The existing `.github/workflows/publish.yml` may run hourly if enabled on GitHub, but its export command now defaults to stored data and sends no competitions requests. It still runs its existing state and secret checks, and fails if there is no usable stored data. This deliberate CLI change avoids silently turning the existing scheduled job into a five-request cycle. No workflow trigger was enabled or changed. On build, test, or validation failure, the previous published site remains available.
 
 Before enabling or starting the workflow, make sure no local or other service is synchronizing with the same Integration code and determine when the last request was sent. The two histories are not shared.
 
@@ -101,14 +101,14 @@ Repository setup:
 1. Under **Settings → Secrets and variables → Actions → Secrets**, add `METRIX_INTEGRATION_CODE`.
 2. Under **Settings → Secrets and variables → Actions → Variables**, add `HTTP_USER_AGENT`, identifying your site and a public contact. It can appear in public logs; do not put secrets in it.
 3. Under **Settings → Pages**, select **GitHub Actions** as the source.
-4. For the first run, after checking request timing and the absence of another synchronizer, use **Actions → Publish site → Run workflow**, select `main`, and enable **first_run**. Without restored fetch state, normal runs stop instead of making an unscheduled request.
+4. The workflow needs restored data containing a successful sync. The **first_run** option only bypasses the state-file check; it does not fetch competitions or create a usable dataset.
 
 Operational details:
 
 - Never add a `pull_request` or `pull_request_target` trigger to this workflow: it handles a secret and must not run pull-request code.
 - The workflow uses a GitHub Actions cache for `data/`, including the database and location caches. It sets `STORE_COMMENTS=false`; public-repository caches can be read by other workflows.
-- If the cache is missing, the workflow stops with `No fetch state` and preserves the published site. Only use **first_run** after checking when the last request could have been sent and waiting long enough, including requests from other sources.
-- It runs only on `main`, since the cache is branch-specific. A request followed by a failed cache save or leak check may not be recorded for the next run: the cache is not a reliable distributed lock.
+- If the cache is missing, the workflow normally stops with `No fetch state`; bypassing the check without a successful stored dataset still fails the export.
+- It runs only on `main`, since the cache is branch-specific. Actions cache snapshots are not a reliable distributed lock and cannot coordinate a separate sender.
 - GitHub may disable scheduled workflows in a public repository after 60 days without repository activity. Scheduled execution and secrets must be configured on GitHub; the presence of the workflow file alone does not mean it is running.
 - The workflow installs fetch dependencies without FastAPI or uvicorn (`uv sync --no-group server`). Actions are pinned to commits.
 
@@ -134,11 +134,11 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 8765
 
 Add your Integration code to `.env`, then open <http://127.0.0.1:8765>.
 
-With `AUTO_SYNC=true` and a configured Integration code, the scheduler processes FI, EE, LV, LT, and FR in that order. It checks every five minutes and handles at most one due country per check. Minimum intervals apply between batch starts and between successive country starts; failed attempts count too. A previous legacy fetch can delay the first batch. Keep the application running for automatic synchronization to progress.
+With `AUTO_SYNC=true` and a configured Integration code, the scheduler checks every five minutes and runs a complete cycle in the configured order (default FI, EE, LV, LT, FR). Cycle starts are at least three hours apart by default and the previous cycle must finish first. Countries are attempted sequentially with a configurable two-second delay after each completion. The refresh button runs the same complete cycle, subject to the same eligibility rules. A failed country keeps its last successful data; it is attempted again in the next cycle.
 
-Suggested trial values are `BATCH_INTERVAL_HOURS=6` and `BATCH_COUNTRY_INTERVAL_S=600` (10 minutes). Set them in `.env`: when omitted, the actual code defaults are **3 hours and 300 seconds**. Restart the application after changing settings. The refresh button processes the next country due under the same schedule, not necessarily the currently selected country.
+**The two-second delay is only an application courtesy, not a confirmed Metrix allowance.** Confirm the provider's current policy before live synchronization. Manual refresh, the scheduler, the legacy `run_sync` entry point, explicit static export sync and the publication helper use the same cycle coordinator. Competitions requests require a durable single-use country attempt. See `docs/SYNC_SECURITY_IMPLEMENTATION.md` for recovery and deployment limitations.
 
-If GitHub uses the same Integration code, do not synchronize locally and through GitHub at the same time. `AUTO_SYNC=false` stops only local automatic synchronization; manual refresh and the legacy export can still send requests.
+If another installation uses the same Integration code, do not synchronize both. `AUTO_SYNC=false` stops only local automatic synchronization; manual refresh and explicit `app.export --sync` can still send requests.
 
 An interrupted batch reservation blocks subsequent fetches until explicitly resolved. First verify that no process is still working on it; back up the database and request history before changing it. Older competitions of unconfirmed country remain separate. A database schema-version change can drop legacy competition and sync tables, so back up before upgrading. The driving cache is retained. Old profile fields are removed from `data/settings.json` when the home location is next changed or deleted.
 
@@ -150,10 +150,13 @@ The local server listens on `127.0.0.1`. It restricts accepted host names and ch
 |---|---|---|
 | `METRIX_INTEGRATION_CODE` | For fetching | Personal Metrix Integration code; automatic sync does not start without it. |
 | `HTTP_USER_AGENT` | Recommended | Identifies your application and provides a contact to Metrix and Nominatim. |
-| `SYNC_INTERVAL_HOURS` | No | Legacy single-country export interval in hours; default and minimum 3. |
-| `AUTO_SYNC` | No | Local automatic scheduler; `true` or `false`, default `true`. Does not block manual fetches. |
-| `BATCH_INTERVAL_HOURS` | No | Minimum between local batch starts; code default 3, suggested trial value 6. |
-| `BATCH_COUNTRY_INTERVAL_S` | No | Minimum between country starts in seconds; code default 300, suggested trial value 600. |
+| `SYNC_CYCLE_INTERVAL_HOURS` | No | Minimum between local complete-cycle starts; default 3. |
+| `COUNTRY_REQUEST_DELAY_SECONDS` | No | Delay between completed and next country request; default 2, not a provider limit. |
+| `SYNC_COUNTRIES` | No | Ordered, comma-separated supported countries; default `FI,EE,LV,LT,FR`. |
+| `AUTO_SYNC` | No | Local automatic scheduler; `true` or `false`, default `false`. Does not block manual fetches. |
+| `SYNC_INTERVAL_HOURS` | No | Retained for historical compatibility; does not control coordinated cycles. Use `SYNC_CYCLE_INTERVAL_HOURS`. |
+| `BATCH_INTERVAL_HOURS` | No | Deprecated alias for `SYNC_CYCLE_INTERVAL_HOURS` when the new variable is absent. |
+| `BATCH_COUNTRY_INTERVAL_S` | No | Deprecated alias for `COUNTRY_REQUEST_DELAY_SECONDS` when the new variable is absent. |
 | `WINDOW_MONTHS` | No | Months ahead to fetch; default 6, maximum 11. |
 | `DRIVING_ENABLED` | No | Set `false` for straight-line distances without sending home coordinates to the routing service; default `true`. |
 | `OSRM_BASE_URL` | No | Routing server; defaults to `https://router.project-osrm.org`. |
@@ -233,7 +236,7 @@ The parity fixture can be regenerated with `uv run python -m tests.parity_vector
 | Locations not resolved from the registry | Nominatim / OpenStreetMap when there is exactly one suitable place result |
 | Local driving distances and routes | OSRM `table` and `route` APIs |
 
-Metrix granted API use on 1 December 2026; the application does not scrape Metrix public pages. The local country batch and the GitHub legacy workflow have separate schedules and must not be used concurrently with the same Integration code. A batch reservation that was interrupted must be resolved only after verifying that no worker is active. The GitHub workflow still uses the legacy three-hour single-country schedule. Do not run the legacy export fetch alongside the local server against the same database.
+The application uses the Metrix API rather than scraping public pages. Whether the earlier provider guidance permits the proposed multi-country cadence is unconfirmed; verify it before live synchronization. Independent installations and GitHub cache snapshots cannot coordinate, so use one designated sender. Resolve an interrupted reservation only after verifying that no worker is active. The existing GitHub workflow exports stored data without starting a fetch.
 
 Competition data © Disc Golf Metrix and competition organizers. Map and address data © OpenStreetMap contributors. Leaflet is BSD 2-Clause licensed (`static/vendor/leaflet/LICENSE`). The project code is MIT licensed (`LICENSE`); that license does not apply to third-party data or libraries.
 

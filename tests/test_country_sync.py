@@ -12,7 +12,14 @@ from app.metrix.country_sync import sync_country
 from tests.test_sync import NOW, STORED, api_doc, api_rows, env  # noqa: F401
 
 
-def test_country_fetch_is_isolated_even_with_identical_metrix_ids(env):  # noqa: F811
+@pytest.fixture
+def isolated_country_primitive(monkeypatch):
+    # This fixture is limited to storage primitive tests using the fake transport.
+    monkeypatch.setattr("app.metrix.api.validate_request_context", lambda settings: None)
+    monkeypatch.setattr("app.metrix.client.consume_competition_request", lambda country: None)
+
+
+def test_country_fetch_is_isolated_even_with_identical_metrix_ids(env, isolated_country_primitive):  # noqa: F811
     assert sync_country(env.settings, "FI", NOW, env.client)["status"] == "ok"
     env.metrix.api_text = api_doc(api_rows(**{"9100001": {"Name": "France competition"}}))
     assert sync_country(env.settings, "FR", NOW + timedelta(minutes=10), env.client)["status"] == "ok"
@@ -36,7 +43,7 @@ def test_country_fetch_is_isolated_even_with_identical_metrix_ids(env):  # noqa:
         ).fetchone()) == (48.86, 2.35)
 
 
-def test_failed_and_partial_country_fetch_preserves_all_existing_data(env):  # noqa: F811
+def test_failed_and_partial_country_fetch_preserves_all_existing_data(env, isolated_country_primitive):  # noqa: F811
     assert sync_country(env.settings, "FI", NOW, env.client)["status"] == "ok"
     assert sync_country(env.settings, "FR", NOW, env.client)["status"] == "ok"
     env.metrix.api_text = api_doc(api_rows(drop=[int(r["ID"]) for r in json.loads(env.metrix.api_text)["Competitions"][2:]]))
@@ -50,7 +57,7 @@ def test_failed_and_partial_country_fetch_preserves_all_existing_data(env):  # n
         assert conn.execute("SELECT COUNT(*) FROM country_sync_runs WHERE status='error'").fetchone()[0] == 2
 
 
-def test_location_exception_keeps_previous_country_data(env, monkeypatch):  # noqa: F811
+def test_location_exception_keeps_previous_country_data(env, monkeypatch, isolated_country_primitive):  # noqa: F811
     assert sync_country(env.settings, "FI", NOW, env.client)["status"] == "ok"
     with session(env.settings.db_path) as conn:
         before = [tuple(r) for r in conn.execute("SELECT * FROM country_competitions ORDER BY id")]
@@ -67,7 +74,7 @@ def test_location_exception_keeps_previous_country_data(env, monkeypatch):  # no
         assert conn.execute("SELECT status FROM country_sync_runs ORDER BY id DESC LIMIT 1").fetchone()[0] == "error"
 
 
-def test_failure_after_writes_rolls_back_country_transaction(env, monkeypatch):  # noqa: F811
+def test_failure_after_writes_rolls_back_country_transaction(env, monkeypatch, isolated_country_primitive):  # noqa: F811
     assert sync_country(env.settings, "FI", NOW, env.client)["status"] == "ok"
     with session(env.settings.db_path) as conn:
         before = [tuple(r) for r in conn.execute("SELECT * FROM country_competitions ORDER BY id")]
@@ -84,28 +91,30 @@ def test_failure_after_writes_rolls_back_country_transaction(env, monkeypatch): 
         assert conn.execute("SELECT status FROM country_sync_runs ORDER BY id DESC LIMIT 1").fetchone()[0] == "error"
 
 
-def test_batch_runner_fetches_only_due_country_and_records_failures(env):  # noqa: F811
+def test_batch_runner_runs_cycle_and_records_failures(env):  # noqa: F811
+    settings = env.settings.model_copy(update={"country_request_delay_seconds": 0})
+
     def run(now):
-        return run_due_country(env.settings, client=env.client, clock=lambda: now)
+        return run_due_country(settings, client=env.client, clock=lambda: now)
 
     assert run(NOW)["status"] == "ok"
-    assert run(NOW + timedelta(seconds=599))["retry_after_s"] == 1
+    assert run(NOW + timedelta(hours=3, seconds=-1))["retry_after_s"] == 1
     env.metrix.api_error = httpx.ConnectError
-    assert run(NOW + timedelta(seconds=600))["status"] == "error"
-    assert [r.url.params["country_code"] for r in env.metrix.api_requests()] == ["FI", "EE"]
+    assert run(NOW + timedelta(hours=3))["status"] == "error"
+    assert [r.url.params["country_code"] for r in env.metrix.api_requests()] == ["FI", "EE", "LV", "LT", "FR"] * 2
     with session(env.settings.db_path) as conn:
         assert [tuple(r) for r in conn.execute(
-            "SELECT country_code, status FROM sync_batch_countries ORDER BY rowid"
-        )] == [("FI", "ok"), ("EE", "error")]
+            "SELECT country_code, status FROM competition_sync_attempts ORDER BY rowid"
+        )] == [(country, status) for status in ("ok", "error") for country in ("FI", "EE", "LV", "LT", "FR")]
 
 
 def test_batch_runner_records_unexpected_failure(env, monkeypatch):  # noqa: F811
     def fail(*args):
         raise RuntimeError("unexpected failure")
 
-    monkeypatch.setattr("app.metrix.batch_runner.sync_country", fail)
+    monkeypatch.setattr("app.metrix.cycle_runner.sync_country", fail)
     with pytest.raises(RuntimeError, match="unexpected failure"):
         run_due_country(env.settings, client=env.client, clock=lambda: NOW)
     with session(env.settings.db_path) as conn:
-        assert conn.execute("SELECT status FROM sync_batch_countries").fetchone()[0] == "error"
-    assert run_due_country(env.settings, client=env.client, clock=lambda: NOW)["retry_after_s"] == 600
+        assert conn.execute("SELECT status FROM competition_sync_attempts").fetchone()[0] == "running"
+    assert run_due_country(env.settings, client=env.client, clock=lambda: NOW + timedelta(days=1))["status"] == "running"

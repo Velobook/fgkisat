@@ -17,19 +17,19 @@ def database(tmp_path):
     return path
 
 
-def test_five_countries_are_separated_by_ten_minutes_and_batches_by_six_hours(database):
+def test_historical_claims_default_to_two_seconds_and_three_hours(database):
     for i, country in enumerate(COUNTRIES):
-        now = NOW + timedelta(minutes=10 * i)
+        now = NOW + timedelta(seconds=2 * i)
         claim = claim_country(database, now)
         assert (claim.status, claim.country) == ("claimed", country)
         assert claim_country(database, now).status == "running"
-        finish_country(database, claim, now + timedelta(seconds=2), success=i != 2)
+        finish_country(database, claim, now, success=i != 2)
         if i < 4:
-            waiting = claim_country(database, now + timedelta(minutes=9, seconds=59))
+            waiting = claim_country(database, now + timedelta(seconds=1))
             assert (waiting.status, waiting.retry_after_s) == ("waiting", 1)
-    waiting = claim_country(database, NOW + timedelta(hours=5, minutes=59))
+    waiting = claim_country(database, NOW + timedelta(hours=2, minutes=59))
     assert (waiting.status, waiting.retry_after_s) == ("waiting", 60)
-    assert claim_country(database, NOW + timedelta(hours=6)).country == "FI"
+    assert claim_country(database, NOW + timedelta(hours=3)).country == "FI"
 
 
 def test_intervals_are_configurable(database):
@@ -39,14 +39,14 @@ def test_intervals_are_configurable(database):
     assert claim_country(database, NOW + timedelta(seconds=5), 20, 5).country == "EE"
 
 
-def test_batch_settings_have_valid_defaults_and_can_be_configured(tmp_path):
+def test_cycle_settings_have_valid_defaults_and_can_be_configured(tmp_path):
     defaults = make_settings(tmp_path)
-    assert defaults.batch_interval_hours == 6
-    assert defaults.batch_country_interval_s == 600
-    custom = make_settings(tmp_path, batch_interval_hours=4.5, batch_country_interval_s=120)
-    assert custom.batch_interval_hours == 4.5 and custom.batch_country_interval_s == 120
-    for name in ("batch_interval_hours", "batch_country_interval_s"):
-        for value in (0, -1, float("nan"), float("inf")):
+    assert defaults.sync_cycle_interval_hours == 3
+    assert defaults.country_request_delay_seconds == 2
+    custom = make_settings(tmp_path, sync_cycle_interval_hours=4.5, country_request_delay_seconds=120)
+    assert custom.sync_cycle_interval_hours == 4.5 and custom.country_request_delay_seconds == 120
+    for name in ("sync_cycle_interval_hours", "country_request_delay_seconds"):
+        for value in (-1, float("nan"), float("inf")):
             with pytest.raises(ValidationError):
                 make_settings(tmp_path, **{name: value})
 

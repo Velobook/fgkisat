@@ -19,5 +19,10 @@ __pycache__/
 # Static site build output
 site/
 
+# .NET build output
+[Bb]in/
+[Oo]bj/
+TestResults/
+
 # Ignore
 .vs/

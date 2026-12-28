@@ -1,9 +1,8 @@
-"""Export job for the static site: sync from Metrix, then build the site folder.
+"""Export stored data to the static site; explicitly opt in to a coordinated sync.
 
-Run with `python -m app.export`. The site folder gets the frontend files from static/
-and data/competitions.json. The data file holds raw competition rows only. Everything
-that depends on the viewer or the clock (registration status, distances, sorting) is
-computed in the browser and must not be baked in here.
+Run with `python -m app.export`; add `--sync` to request a complete country cycle.
+The site folder gets frontend files and data/competitions.json. Viewer- and clock-dependent
+values are computed in the browser and must not be baked in here.
 
 If the sync fails, the existing data file is left untouched and the process exits non-zero,
 so the published site keeps showing the previous data. If the previous request to Metrix was
@@ -25,10 +24,11 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from app.config import PROJECT_ROOT, Settings, get_settings
-from app.db import init_db, last_successful_sync, session
+from app.db import init_db, last_successful_sync, session, use_country_snapshot
 from app.metrix.batch import COUNTRIES
 from app.metrix.country_sync import COUNTRY_TIMEZONES
-from app.metrix.sync import METRIX_TZ, add_months, run_sync
+from app.metrix.cycle_runner import run_country_cycle
+from app.metrix.sync import METRIX_TZ, add_months
 
 log = logging.getLogger("app.export")
 
@@ -69,11 +69,22 @@ def build_export(conn, settings: Settings) -> dict:
     `generated_at` is when the data was last fetched successfully, not when this
     function ran, so the site never claims fresher data than it has.
     """
-    ok = last_successful_sync(conn)
+    if use_country_snapshot(conn, settings.country_code):
+        ok = conn.execute(
+            "SELECT * FROM country_sync_runs WHERE country_code=? AND status='ok' ORDER BY id DESC LIMIT 1",
+            (settings.country_code,),
+        ).fetchone()
+        rows = conn.execute(
+            "SELECT * FROM country_competitions WHERE country_code=? ORDER BY id", (settings.country_code,)
+        ).fetchall()
+        timezone = ZoneInfo(COUNTRY_TIMEZONES[settings.country_code])
+    else:
+        ok = last_successful_sync(conn)
+        rows = conn.execute("SELECT * FROM competitions ORDER BY id").fetchall()
+        timezone = METRIX_TZ
     if ok is None:
         raise ExportError("no successful sync in the database")
-    window_from = datetime.fromisoformat(ok["started_at"]).astimezone(METRIX_TZ).date()
-    rows = conn.execute("SELECT * FROM competitions ORDER BY id").fetchall()
+    window_from = datetime.fromisoformat(ok["started_at"]).astimezone(timezone).date()
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_at": ok["finished_at"],
@@ -138,9 +149,9 @@ def export(settings: Settings, out: Path, sync: bool = True) -> dict:
     """Sync (unless disabled) and write the data file. Raises ExportError without touching `out`."""
     init_db(settings.db_path)
     if sync:
-        result = run_sync(settings)
-        if result.get("status") == "too_soon":
-            log.info("Building the site from the stored data; the next fetch is allowed in %d min",
+        result = run_country_cycle(settings)
+        if result.get("status") == "waiting":
+            log.info("Building the site from the stored data; the next cycle is allowed in %d min",
                      -(-result["retry_after_s"] // 60))
         elif result.get("status") != "ok":
             raise ExportError(f"sync failed: {result.get('error') or result.get('status')}")
@@ -166,17 +177,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--site-dir", type=Path, default=DEFAULT_SITE_DIR, help=f"site folder (default: {DEFAULT_SITE_DIR})"
     )
-    parser.add_argument(
-        "--no-sync", action="store_true",
-        help="skip fetching from Metrix and export what the local database already has",
+    sync_options = parser.add_mutually_exclusive_group()
+    sync_options.add_argument(
+        "--sync", action="store_true", help="run a coordinated country cycle before exporting"
+    )
+    sync_options.add_argument(
+        "--no-sync", action="store_true", help="export stored data without fetching (the default)"
     )
     parser.add_argument(
         "--country-snapshot", action="store_true",
-        help="export country datasets without sending requests (requires --no-sync)",
+        help="export stored country datasets without sending requests",
     )
     args = parser.parse_args(argv)
-    if args.country_snapshot and not args.no_sync:
-        parser.error("--country-snapshot requires --no-sync")
+    if args.country_snapshot and args.sync:
+        parser.error("--country-snapshot cannot be combined with --sync")
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # httpx request logging is silenced in app.metrix.client.
@@ -184,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     out = args.site_dir / DATA_FILE
     try:
         data = (export_countries(get_settings(), out) if args.country_snapshot
-                else export(get_settings(), out, sync=not args.no_sync))
+                else export(get_settings(), out, sync=args.sync))
     except ExportError as e:
         log.error("Export aborted, existing data file left untouched: %s", e)
         return 1

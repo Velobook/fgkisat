@@ -28,6 +28,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from app.metrix.request_guard import consume_competition_request
+
 log = logging.getLogger(__name__)
 
 # httpx logs every request URL, query string included, at INFO level. Some URLs carry the
@@ -249,6 +251,8 @@ class CachingClient:
         if parts.scheme != "https":
             raise ValueError(f"a request that carries a secret must use https: {_safe_url_for_log(url)}")
         self._limiter(parts.netloc).wait()
+        if params.get("content") == "competitions":
+            consume_competition_request(params.get("country_code"))
         self.requests_made += 1
         failure = None
         try:

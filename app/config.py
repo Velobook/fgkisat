@@ -7,7 +7,7 @@ repr() or logged accidentally.
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -18,6 +18,7 @@ class Settings(BaseSettings):
         env_file=PROJECT_ROOT / ".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        populate_by_name=True,
     )
 
     # Personal code from Metrix account settings ("Integration code"). Required for fetching:
@@ -36,14 +37,20 @@ class Settings(BaseSettings):
     # Minimum seconds between requests to the same host (1 req/s max).
     min_request_interval_s: float = Field(default=1.1, ge=1.0)
 
-    # The legacy single-country export still uses this interval.
+    # Complete local cycles, not individual requests. Provider authorization is unconfirmed.
+    sync_cycle_interval_hours: float = Field(
+        default=3.0, gt=0, allow_inf_nan=False,
+        validation_alias=AliasChoices("SYNC_CYCLE_INTERVAL_HOURS", "BATCH_INTERVAL_HOURS"),
+    )
+    country_request_delay_seconds: float = Field(
+        default=2.0, ge=0, allow_inf_nan=False,
+        validation_alias=AliasChoices("COUNTRY_REQUEST_DELAY_SECONDS", "BATCH_COUNTRY_INTERVAL_S"),
+    )
+    sync_countries: str = "FI,EE,LV,LT,FR"
+    # Retained for historical storage compatibility; not used by the cycle runner.
     sync_interval_hours: float = Field(default=3.0)
-    # Intervals for the local multi-country batch scheduler.
-    batch_interval_hours: float = Field(default=3.0, gt=0, allow_inf_nan=False)
-    batch_country_interval_s: float = Field(default=300.0, gt=0, allow_inf_nan=False)
-    # The local version's own scheduler. Set AUTO_SYNC=false when the same Integration code
-    # also feeds the published site, so the two do not both fetch; "Päivitä" still works.
-    auto_sync: bool = True
+    # Automatic scheduling is opt-in.
+    auto_sync: bool = False
     # Metrix's comment field, shown by the local version. Organisers write names and phone
     # numbers there. The publish workflow sets STORE_COMMENTS=false: the public file never
     # has comments, and its database is kept in the Actions cache, which other workflows of
@@ -67,6 +74,20 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             return v.strip() or None
         return v
+
+    @field_validator("sync_countries")
+    @classmethod
+    def _countries(cls, value: str) -> str:
+        countries = [part.strip().upper() for part in value.split(",")]
+        if not countries or any(country not in {"FI", "EE", "LV", "LT", "FR"} for country in countries):
+            raise ValueError("SYNC_COUNTRIES must contain supported country codes")
+        if len(set(countries)) != len(countries):
+            raise ValueError("SYNC_COUNTRIES must not contain duplicates")
+        return ",".join(countries)
+
+    @property
+    def sync_country_codes(self) -> tuple[str, ...]:
+        return tuple(self.sync_countries.split(","))
 
     @field_validator("sync_interval_hours")
     @classmethod

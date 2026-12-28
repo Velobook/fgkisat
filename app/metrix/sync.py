@@ -1,17 +1,8 @@
-"""Refresh orchestration: one call to the Metrix competitions API, then venue locations.
+"""Shared competition processing and the legacy synchronization entry point.
 
-Requests per run:
-  1    competitions API (app.metrix.api): every public competition in the window
-  0-1  course registry (api.php?content=courses_list, cached 24 h): course coordinates,
-       only when some competition still lacks a location
-  Nominatim (its own client, cached 30 days) only for venues the registry cannot place
-
-If the fetch fails or the response looks wrong, the database is not touched: the
-previous data stays and so does the published site.
-
-Metrix allows one request every few hours. run_sync enforces the interval itself, counting
-failed runs too, so no caller (scheduler, "Päivitä", the export job, a re-run workflow) can
-send requests more often.
+``run_sync`` delegates to the complete multi-country cycle coordinator. Each country
+attempt may make one competitions request; the course registry and Nominatim have
+separate caches. Provider authorization for the configured cycle is unconfirmed.
 """
 
 from __future__ import annotations
@@ -20,6 +11,7 @@ import json
 import logging
 import math
 import threading
+import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -30,6 +22,7 @@ from app.db import last_request_run, session
 from app.geo import geocode
 from app.metrix import api
 from app.metrix.api import ApiCompetition
+from app.metrix.coordination import active_batch, active_cycle, active_legacy, latest_external_starts
 from app.metrix.client import CachingClient, FetchError
 from app.metrix.locate import IGNORED_VENUES, CourseRegistry, norm, resolve
 from app.metrix.parsers import ParseError
@@ -378,7 +371,41 @@ def run_sync(
     client: CachingClient | None = None,
     min_interval_s: float | None = None,
 ) -> dict:
-    """Run one refresh. Returns a summary dict. Thread-safe via STATE.lock.
+    """Run a complete coordinated cycle using the legacy entry point.
+
+    A legacy minimum interval can extend, but cannot shorten, the configured cycle interval.
+    """
+    from app.metrix.cycle_runner import coordinator_for, run_country_cycle
+
+    coordinator = coordinator_for(settings)
+    if min_interval_s is not None:
+        if not math.isfinite(min_interval_s) or min_interval_s < 0:
+            raise ValueError("minimum interval must be nonnegative and finite")
+        coordinator.interval_s = max(coordinator.interval_s, min_interval_s)
+    if now is None:
+        result = run_country_cycle(settings, coordinator, client=client)
+    else:
+        start = time.monotonic()
+        result = run_country_cycle(
+            settings, coordinator, client=client,
+            clock=lambda: now + timedelta(seconds=time.monotonic() - start),
+        )
+    if result["status"] == "waiting":
+        return {"status": "too_soon", "retry_after_s": result["retry_after_s"]}
+    if result["status"] == "running":
+        return {"status": "already_running"}
+    return result
+
+
+def _run_legacy_sync(
+    settings: Settings,
+    now: datetime | None = None,
+    client: CachingClient | None = None,
+    min_interval_s: float | None = None,
+) -> dict:
+    """Legacy storage implementation retained for offline compatibility tests.
+
+    Run one refresh. Returns a summary dict. Thread-safe via STATE.lock.
 
     Nothing is sent, and {"status": "too_soon"} is returned, when a request went to Metrix
     less than `min_interval_s` ago (default: sync_interval_hours; the "Päivitä" button passes
@@ -393,18 +420,34 @@ def run_sync(
         now = now or datetime.now(UTC)
         interval = settings.sync_interval_hours * 3600 if min_interval_s is None else min_interval_s
         with session(settings.db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if active_legacy(conn) or active_batch(conn) or active_cycle(conn):
+                return {"status": "already_running"}
             wait = seconds_until_request_allowed(conn, now, interval)
-        if wait > 0:
-            log.info("No request to Metrix: the previous one was less than %.1f h ago; next allowed in %d min",
-                     interval / 3600, math.ceil(wait / 60))
-            return {"status": "too_soon", "retry_after_s": wait}
+            for started in latest_external_starts(conn):
+                wait = max(wait, math.ceil(interval - (now - started).total_seconds()))
+            if wait > 0:
+                log.info("No request to Metrix: the previous one was less than %.1f h ago; next allowed in %d min",
+                         interval / 3600, math.ceil(wait / 60))
+                return {"status": "too_soon", "retry_after_s": wait}
+            run_id = conn.execute(
+                "INSERT INTO sync_runs(started_at, status) VALUES (?, 'running')", (now.isoformat(),)
+            ).lastrowid
         STATE.running, STATE.started_at, STATE.last_error = True, now, None
         STATE.phase, STATE.done, STATE.total = "fetch", 0, 0
         if client is None:
-            client = own_client = CachingClient(
-                settings.cache_dir, settings.http_user_agent, settings.min_request_interval_s
-            )
-        return _recorded_run(settings, now, client)
+            try:
+                client = own_client = CachingClient(
+                    settings.cache_dir, settings.http_user_agent, settings.min_request_interval_s
+                )
+            except Exception:
+                with session(settings.db_path) as conn:
+                    conn.execute(
+                        "UPDATE sync_runs SET status='error', finished_at=?, requests_made=0 WHERE id=?",
+                        (datetime.now(UTC).isoformat(), run_id),
+                    )
+                raise
+        return _recorded_run(settings, now, client, run_id)
     finally:
         if own_client is not None:
             own_client.close()
@@ -412,8 +455,8 @@ def run_sync(
         STATE.lock.release()
 
 
-def _recorded_run(settings: Settings, now: datetime, client: CachingClient) -> dict:
-    """One sync, recorded in sync_runs. Errors from Metrix are returned, not raised."""
+def _recorded_run(settings: Settings, now: datetime, client: CachingClient, run_id: int) -> dict:
+    """Execute a previously committed run. Errors from Metrix are returned, not raised."""
     requests_before = client.requests_made
     secret = settings.metrix_integration_code.get_secret_value() if settings.metrix_integration_code else None
     db = settings.db_path
@@ -433,10 +476,6 @@ def _recorded_run(settings: Settings, now: datetime, client: CachingClient) -> d
         finish("error", error=message)
         return message
 
-    with session(db) as conn:
-        run_id = conn.execute(
-            "INSERT INTO sync_runs(started_at, status) VALUES (?, 'running')", (now.isoformat(),)
-        ).lastrowid
     try:
         summary = _sync(client, settings, now, run_id)
         finish("ok", competitions=summary["competitions"], without_coordinates=summary["without_coordinates"])

@@ -20,8 +20,16 @@ from app.export import assemble_site, build_export, write_json_atomic
 from app.geo import geocode
 from app.metrix import sync
 from app.metrix.client import CachingClient
-from app.metrix.sync import STATE, add_months, compute_hidden, drop_finished, run_sync
+from app.metrix.sync import STATE, add_months, compute_hidden, drop_finished, _run_legacy_sync as run_sync
 from tests.conftest import FIXTURES, TEST_CODE, make_settings
+
+
+@pytest.fixture(autouse=True)
+def isolated_legacy_storage_tests(monkeypatch):
+    # Exercise the historical storage primitive only with this module's fake transport.
+    monkeypatch.setattr("app.metrix.api.validate_request_context", lambda settings: None)
+    monkeypatch.setattr("app.metrix.client.consume_competition_request", lambda country: None)
+
 
 HEL = ZoneInfo("Europe/Helsinki")
 NOW = datetime(2027, 1, 15, 10, 0, tzinfo=HEL)  # a Friday
@@ -736,10 +744,10 @@ def test_a_run_that_sent_nothing_does_not_count(env):
 
 
 def test_an_interrupted_run_counts(env):
-    """A run left 'running' (its process died) may have sent its request."""
+    """A run left 'running' requires recovery even after the interval has elapsed."""
     with session(env.settings.db_path) as conn:
         conn.execute("INSERT INTO sync_runs (started_at, status) VALUES (?, 'running')", (NOW.isoformat(),))
-    assert run(env, now=NOW + timedelta(hours=1), min_interval_s=None)["status"] == "too_soon"
+    assert run(env, now=NOW + timedelta(days=1), min_interval_s=None)["status"] == "already_running"
     assert env.metrix.requests == []
 
 
@@ -769,7 +777,7 @@ def test_a_failing_client_setup_releases_the_lock(env, monkeypatch):
     with pytest.raises(OSError):
         run_sync(env.settings, now=NOW, min_interval_s=0.0)  # no client passed: run_sync makes its own
     assert not STATE.running and not STATE.lock.locked()
-    assert runs(env) == []
+    assert [(r["status"], r["requests_made"]) for r in runs(env)] == [("error", 0)]
 
 
 def test_comments_are_not_stored_when_turned_off(env):

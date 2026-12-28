@@ -13,9 +13,9 @@ from app.db import last_successful_sync, latest_sync, session
 from app.filters import Criteria, apply_filters, build_view, summarize_series
 from app.geo import geocode, routing
 from app.geo.distance import Point
-from app.metrix.batch_runner import run_due_country
 from app.metrix.client import FetchError
 from app.metrix.country_sync import COUNTRY_TIMEZONES
+from app.metrix.cycle_runner import run_country_cycle
 from app.metrix.sync import STATE, add_months
 
 Country = Literal["FI", "EE", "LV", "LT", "FR"]
@@ -179,6 +179,13 @@ def status(country_code: Country | None = None):
         pending = conn.execute(
             "SELECT country_code FROM sync_batch_countries WHERE status='running' LIMIT 1"
         ).fetchone() if batch_exists else None
+        cycle_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='competition_sync_attempts'"
+        ).fetchone()
+        if pending is None and cycle_exists:
+            pending = conn.execute(
+                "SELECT country_code FROM competition_sync_attempts WHERE status='running' LIMIT 1"
+            ).fetchone()
         legacy_available = conn.execute("SELECT 1 FROM competitions LIMIT 1").fetchone() is not None
         country_available = conn.execute(
             "SELECT 1 FROM country_sync_runs WHERE status='ok' LIMIT 1"
@@ -193,19 +200,19 @@ def status(country_code: Country | None = None):
         "legacy_available": legacy_available,
         "country_available": country_available,
         "window": {"from": today.isoformat(), "to": add_months(today, s.window_months).isoformat()},
-        "sync_interval_hours": s.sync_interval_hours,
-        "manual_refresh_cooldown_s": s.manual_refresh_cooldown_s,
+        "sync_interval_hours": s.sync_cycle_interval_hours,
+        "manual_refresh_cooldown_s": int(s.sync_cycle_interval_hours * 3600),
     }
 
 
 @router.post("/refresh", status_code=202)
 def refresh():
-    """Run the next due country, subject to the same schedule as automatic updates."""
-    result = run_due_country(get_settings())
+    """Run a complete due cycle under the automatic scheduler's reservation."""
+    result = run_country_cycle(get_settings())
     if result["status"] == "waiting":
         return {"started": False, "reason": "cooldown", "retry_after_s": result["retry_after_s"]}
     if result["status"] == "running":
         return {"started": False, "reason": "already_running"}
     if result["status"] != "ok":
         raise HTTPException(502, result.get("error", "Country sync failed"))
-    return {"started": True, "country": result["country"]}
+    return {"started": True, "countries": result["countries"]}

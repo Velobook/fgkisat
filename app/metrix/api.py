@@ -28,6 +28,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from app.config import Settings
 from app.metrix.client import CachingClient, FetchError
 from app.metrix.parsers import ParseError, clean_text, split_series_name
+from app.metrix.request_guard import validate_request_context
 
 log = logging.getLogger(__name__)
 
@@ -247,6 +248,7 @@ def fetch_competitions(client: CachingClient, settings: Settings, d1: date, d2: 
         "date2": d2.isoformat(),
         "country_code": settings.country_code,
     }
+    validate_request_context(settings)
     failure: Exception | None = None
     try:
         return parse_competitions(client.get_uncached(f"{settings.metrix_base_url}/api.php", params), secret)

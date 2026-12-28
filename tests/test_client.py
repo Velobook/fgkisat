@@ -12,6 +12,12 @@ URL = "https://discgolfmetrix.com/api.php"
 PARAMS = {"content": "competitions", "code": TEST_CODE}
 
 
+@pytest.fixture(autouse=True)
+def isolated_transport_tests(monkeypatch):
+    # These tests use httpx.MockTransport; guard integration is tested separately.
+    monkeypatch.setattr("app.metrix.client.consume_competition_request", lambda country: None)
+
+
 def client_with(tmp_path, handler):
     c = CachingClient(tmp_path / "cache", "test-agent", min_interval=0.0)
     real = c._http

@@ -83,6 +83,22 @@ def test_export_rows_have_exactly_the_published_fields(tmp_path):
         assert list(c) == [*export_mod.PLAIN_FIELDS, "warnings"]
 
 
+def test_legacy_export_uses_newer_country_snapshot_without_mutating_legacy(tmp_path):
+    s = _settings(tmp_path)
+    _seed(s)
+    conn = connect(s.db_path)
+    conn.execute("INSERT INTO country_sync_runs(country_code, started_at, finished_at, status) VALUES ('FI', ?, ?, 'ok')",
+                 ("2026-12-01T00:00:00+00:00", "2026-12-01T00:01:00+00:00"))
+    conn.execute("INSERT INTO country_competitions(country_code, id, name, date_start) "
+                 "VALUES ('FI', 7, 'Country', '2026-12-05')")
+    conn.commit()
+    data = build_export(conn, s)
+    assert data["schema_version"] == 3 and data["generated_at"] == "2026-12-01T00:01:00+00:00"
+    assert [c["id"] for c in data["competitions"]] == [7]
+    assert conn.execute("SELECT COUNT(*) FROM competitions").fetchone()[0] == 2
+    conn.close()
+
+
 def test_unknown_values_stay_unknown(tmp_path):
     s = _settings(tmp_path)
     _seed(s)
@@ -115,12 +131,12 @@ def test_failed_sync_keeps_previous_file(tmp_path, monkeypatch):
     out = site / "data" / "competitions.json"
     out.parent.mkdir(parents=True)
     out.write_text("previous", encoding="utf-8")
-    monkeypatch.setattr(export_mod, "run_sync", lambda settings: {"status": "error", "error": "boom"})
+    monkeypatch.setattr(export_mod, "run_country_cycle", lambda settings: {"status": "error", "error": "boom"})
     monkeypatch.setattr(export_mod, "get_settings", lambda: s)
 
     with pytest.raises(ExportError):
         export(s, out)
-    assert main(["--site-dir", str(site)]) == 1
+    assert main(["--site-dir", str(site), "--sync"]) == 1
     assert out.read_text(encoding="utf-8") == "previous"
 
 
@@ -143,6 +159,18 @@ def test_main_builds_site_folder_in_static_mode(tmp_path, monkeypatch):
     assert (site / "i18n" / "lt.json").is_file()
     # The repository copy stays in server mode for the local FastAPI version.
     assert '"server"' in (export_mod.STATIC_DIR / "config.js").read_text(encoding="utf-8")
+
+
+def test_cli_default_exports_without_sync(tmp_path, monkeypatch):
+    s = _settings(tmp_path)
+    _seed(s)
+    monkeypatch.setattr(export_mod, "get_settings", lambda: s)
+
+    def unexpected_sync(settings):
+        raise AssertionError("the default CLI must not sync")
+
+    monkeypatch.setattr(export_mod, "run_country_cycle", unexpected_sync)
+    assert main(["--site-dir", str(tmp_path / "site")]) == 0
 
 
 def test_export_without_any_successful_sync_fails(tmp_path):

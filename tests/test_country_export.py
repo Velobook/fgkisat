@@ -60,8 +60,9 @@ def test_site_export_snapshot_uses_country_data_without_metrix(tmp_path, monkeyp
     data = json.loads((site / "data" / "competitions.json").read_text(encoding="utf-8"))
     assert data["schema_version"] == 4 and data["countries"]["FI"]["competitions"][0]["name"] == "Event"
     assert (site / "store.js").is_file()
+    assert export_mod.main(["--site-dir", str(site), "--country-snapshot"]) == 0
     with pytest.raises(SystemExit):
-        export_mod.main(["--site-dir", str(site), "--country-snapshot"])
+        export_mod.main(["--site-dir", str(site), "--country-snapshot", "--sync"])
 
 
 def test_empty_country_export_preserves_existing_file(tmp_path):

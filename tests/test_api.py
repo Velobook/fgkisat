@@ -17,6 +17,12 @@ from tests.conftest import FIXTURES, TEST_CODE, make_settings
 TEXT = (FIXTURES / "api_competitions.json").read_text(encoding="utf-8")
 
 
+@pytest.fixture(autouse=True)
+def isolated_api_unit_tests(monkeypatch):
+    # These parser/transport unit tests supply a fake client; integration tests cover the guard.
+    monkeypatch.setattr("app.metrix.api.validate_request_context", lambda settings: None)
+
+
 @pytest.fixture(scope="module")
 def parsed():
     return parse_competitions(TEXT)
